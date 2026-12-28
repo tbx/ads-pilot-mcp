@@ -2,8 +2,8 @@
 profiles/*
 !profiles/example.yaml
 *.json
-!deploy/cloudflare/package.json
-!deploy/cloudflare/package-lock.json
+!worker/*.json
+!worker/test/recorded.json
 
 logs/
 .venv/

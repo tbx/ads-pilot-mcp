@@ -1,0 +1,321 @@
+// Copyright (C) 2026 Tobias Leingruber
+// SPDX-License-Identifier: AGPL-3.0-only
+// The whole server in Cloudflare's own runtime (workerd), with a fake Google behind it: sign-in, tools, customers.
+
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { after, before, beforeEach, test } from "node:test";
+import { build } from "esbuild";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { randomCode, sha256 } from "../src/crypto.ts";
+import { FakeGoogle, OWN_CLIENT } from "./fake-google.ts";
+
+const ORIGIN = "https://ads.example.com";
+const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
+const ADMIN = { authorization: `Bearer ${"a".repeat(32)}`, "content-type": "application/json" };
+
+let worker: Miniflare;
+let google: FakeGoogle;
+
+before(async () => {
+  const { outputFiles } = await build({ entryPoints: [new URL("../src/index.ts", import.meta.url).pathname], bundle: true, format: "esm", write: false, external: ["cloudflare:workers"] });
+  const common = { modules: true as const, compatibilityDate: "2026-12-01" };
+  // Every request takes the way of an own domain: through the small Pages project in front.
+  const front = { ...common, name: "front", script: readFileSync(new URL("../../deploy/own-domain/public/_worker.js", import.meta.url), "utf8"), serviceBindings: { ADS_PILOT: "ads-pilot" } };
+  worker = new Miniflare(convertV4MiniflareOptions({ workers: [front, {
+    ...common,
+    name: "ads-pilot",
+    script: outputFiles[0].text,
+    durableObjects: { SERVER: { className: "AdsPilot", useSQLite: true }, DIRECTORY: { className: "Directory", useSQLite: true } },
+    ratelimits: { SIGN_IN_LIMIT: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
+    bindings: {
+      PUBLIC_URL: ORIGIN, ENCRYPTION_SECRET: "e".repeat(64), ADMIN_TOKEN: "a".repeat(32), GOOGLE_CLIENT_ID: OWN_CLIENT, GOOGLE_CLIENT_SECRET: "own-secret",
+      ALLOWED_USERS: "Me@example.com, colleague@example.com", SETTINGS: JSON.stringify({ default_customer_id: "123-456-7890", max_daily_budget: 100 }),
+    },
+    outboundService: (request: any) => google.answer(request) as any,
+  }] }));
+  await worker.ready;
+});
+after(() => worker.dispose());
+beforeEach(() => void (google = new FakeGoogle()));
+
+const call = (url: string, init: RequestInit = {}): Promise<Response> =>
+  worker.dispatchFetch(url.startsWith("http") ? url : ORIGIN + url, { redirect: "manual", ...init } as any) as any;
+const form = (values: Record<string, string>) => ({ method: "POST", body: new URLSearchParams(values) });
+const json = (values: unknown, headers = {}) => ({ method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(values) });
+
+/** A browser with its cookie, on the way from Claude to Google and back. base: "" or "/c/<name>" */
+async function openConsent(base = "", redirectUri = CLAUDE) {
+  const client: any = await (await call(`${base}/register`, json({ redirect_uris: [redirectUri], client_name: "Claude" }))).json();
+  const verifier = randomCode();
+  const query = new URLSearchParams({ response_type: "code", client_id: client.client_id, redirect_uri: redirectUri, state: "s1",
+    code_challenge: await sha256(verifier), code_challenge_method: "S256", resource: `${ORIGIN}${base}/mcp` });
+  const page = await call(`${base}/authorize?${query}`);
+  assert.equal(page.status, 200);
+  const cookie = page.headers.get("set-cookie")!.split(";")[0];
+  const attempt = /name="attempt" value="([^"]+)"/.exec(await page.text())![1];
+  return { clientId: client.client_id as string, verifier, cookie, attempt, redirectUri };
+}
+
+async function toGoogle(base = "") {
+  const start = await openConsent(base);
+  const answer = await call(`${base}/consent`, { ...form({ attempt: start.attempt, answer: "yes" }), headers: { cookie: start.cookie } });
+  assert.equal(answer.status, 302);
+  return { ...start, google: new URL(answer.headers.get("location")!) };
+}
+
+async function signIn(base = "") {
+  const start = await toGoogle(base);
+  const back = await call(`${base}/auth/callback?code=g1&state=${encodeURIComponent(start.google.searchParams.get("state")!)}`, { headers: { cookie: start.cookie } });
+  assert.equal(back.status, 302, await back.clone().text());
+  const location = new URL(back.headers.get("location")!);
+  const codeForm = { grant_type: "authorization_code", code: location.searchParams.get("code")!, client_id: start.clientId, redirect_uri: CLAUDE, code_verifier: start.verifier };
+  const tokens: any = await (await call(`${base}/token`, form(codeForm))).json();
+  return { ...start, location, codeForm, access: tokens.access_token as string, refresh: tokens.refresh_token as string };
+}
+
+const renew = (clientId: string, token: string) => call("/token", form({ grant_type: "refresh_token", client_id: clientId, refresh_token: token }));
+const rpc = (token: string, method: string, params: object = {}, base = "") => call(`${base}/mcp`, json({ jsonrpc: "2.0", id: 1, method, params }, { authorization: `Bearer ${token}` }));
+
+/** Runs a tool. Returns its answer, or the text of the refusal. */
+async function tool(token: string, name: string, args: object = {}, base = ""): Promise<any> {
+  const { result }: any = await (await rpc(token, "tools/call", { name, arguments: args }, base)).json();
+  return result.isError ? result.content[0].text : JSON.parse(result.content[0].text);
+}
+
+// ---- signing in ------------------------------------------------------------------------
+
+test("without a token, Claude learns where to sign in", async () => {
+  for (const base of ["", "/c/nobody"]) {
+    const answer = await call(`${base}/mcp`, json({}));
+    if (base) return assert.equal(answer.status, 404); // no such customer
+    assert.equal(answer.status, 401);
+    const url = /resource_metadata="([^"]+)"/.exec(answer.headers.get("www-authenticate")!)![1];
+    const resource: any = await (await call(url)).json();
+    assert.equal(resource.resource, `${ORIGIN}/mcp`);
+    const metadata: any = await (await call(`${resource.authorization_servers[0]}/.well-known/oauth-authorization-server`)).json();
+    assert.equal(metadata.issuer, ORIGIN);
+    assert.deepEqual(metadata.code_challenge_methods_supported, ["S256"]);
+  }
+});
+
+test("the full sign-in ends at Claude, and the code works once", async () => {
+  const { google: page, location, codeForm, access } = await signIn();
+  assert.equal(page.origin, "https://accounts.google.com");
+  assert.equal(page.searchParams.get("client_id"), OWN_CLIENT);
+  assert.equal(page.searchParams.get("redirect_uri"), `${ORIGIN}/auth/callback`);
+  assert.equal(location.origin + location.pathname, CLAUDE);
+  assert.equal(location.searchParams.get("state"), "s1");
+  assert.equal(location.searchParams.get("iss"), ORIGIN);
+  assert.equal((await tool(access, "show_profile")).max_daily_budget, 100);
+  assert.equal((await call("/token", form(codeForm))).status, 400);
+});
+
+test("only Claude can register, Claude Code on any port", async () => {
+  const register = (...uris: string[]) => call("/register", json({ redirect_uris: uris }));
+  for (const uri of ["https://evil.example/callback", "https://claude.ai.evil.example/api/mcp/auth_callback", "http://localhost:1@evil.example/callback", "http://localhost:80/other"]) {
+    assert.equal((await register(uri)).status, 400, uri);
+  }
+  assert.equal((await register(CLAUDE, "https://evil.example/")).status, 400);
+  const { clientId, attempt } = await openConsent("", "http://localhost:3118/callback");
+  assert.ok(attempt);
+  const other = new URLSearchParams({ client_id: clientId, response_type: "code", redirect_uri: CLAUDE, code_challenge: "x", code_challenge_method: "S256" });
+  assert.equal((await call(`/authorize?${other}`)).status, 400, "an address that was not registered");
+  other.set("redirect_uri", "http://127.0.0.1:9/callback");
+  assert.equal((await call(`/authorize?${other}`)).status, 400);
+});
+
+test("a sign-in cannot be finished in another browser", async () => {
+  const start = await toGoogle();
+  const state = encodeURIComponent(start.google.searchParams.get("state")!);
+  for (const headers of [undefined, { cookie: `__Host-ads-pilot=${randomCode()}` }]) {
+    assert.equal((await call(`/auth/callback?code=g1&state=${state}`, { headers })).status, 400);
+    assert.equal((await call("/consent", { ...form({ attempt: start.attempt, answer: "yes" }), headers })).status, 400);
+  }
+  assert.equal(google.asked.length, 0);
+});
+
+test("saying no, here or at Google, tells Claude", async () => {
+  const start = await openConsent();
+  const no = await call("/consent", { ...form({ attempt: start.attempt, answer: "no" }), headers: { cookie: start.cookie } });
+  const atGoogle = await call(`/auth/callback?error=access_denied&state=${encodeURIComponent(start.attempt)}`, { headers: { cookie: start.cookie } });
+  for (const answer of [no, atGoogle]) assert.match(answer.headers.get("location")!, /^https:\/\/claude\.ai\/.*error=access_denied/);
+});
+
+test("only confirmed people on the list, and only with the box for Google Ads", async () => {
+  const finish = async () => {
+    const start = await toGoogle();
+    return call(`/auth/callback?code=g1&state=${encodeURIComponent(start.google.searchParams.get("state")!)}`, { headers: { cookie: start.cookie } });
+  };
+  google.person.email = "stranger@example.com";
+  assert.equal((await finish()).status, 403);
+  google.person = { sub: "u1", email: "me@example.com", email_verified: false };
+  assert.equal((await finish()).status, 403);
+  google.person.email_verified = true;
+  google.scope = "openid";
+  const answer = await finish();
+  assert.equal(answer.status, 400);
+  assert.match(await answer.text(), /Häkchen für Google Ads/);
+});
+
+test("the code needs the right verifier", async () => {
+  const start = await toGoogle();
+  const back = await call(`/auth/callback?code=g1&state=${encodeURIComponent(start.google.searchParams.get("state")!)}`, { headers: { cookie: start.cookie } });
+  const code = new URL(back.headers.get("location")!).searchParams.get("code")!;
+  const answer = await call("/token", form({ grant_type: "authorization_code", code, client_id: start.clientId, redirect_uri: CLAUDE, code_verifier: "guessed" }));
+  assert.equal(((await answer.json()) as any).error, "invalid_grant");
+});
+
+test("renewing gives new tokens, and a lost answer does no harm", async () => {
+  const { clientId, access, refresh } = await signIn();
+  const lost: any = await (await renew(clientId, refresh)).json();
+  const second: any = await (await renew(clientId, refresh)).json(); // Claude never got the first answer
+  assert.ok(lost.refresh_token && second.refresh_token);
+  assert.equal((await rpc(second.access_token, "ping")).status, 200);
+  assert.equal((await rpc(access, "ping")).status, 200, "running calls keep their token");
+  const third: any = await (await renew(clientId, second.refresh_token)).json();
+  assert.ok(third.refresh_token);
+  assert.equal((await renew(clientId, refresh)).status, 400, "the newer one arrived, so this one is over");
+  assert.equal((await renew("x", third.refresh_token)).status, 400);
+});
+
+test("disconnecting ends the session", async () => {
+  const { access, refresh, clientId } = await signIn();
+  await call("/revoke", form({ token: `${access.split(".")[0]}.guess` }));
+  assert.equal((await rpc(access, "ping")).status, 200);
+  await call("/revoke", form({ token: refresh }));
+  assert.equal((await rpc(access, "ping")).status, 401);
+  assert.equal((await renew(clientId, refresh)).status, 400);
+});
+
+test("a Google token that runs out is renewed once for all calls", async () => {
+  google.validFor = 60;
+  const { access } = await signIn();
+  google.validFor = 3600;
+  google.asked = [];
+  await Promise.all([tool(access, "list_accounts"), tool(access, "list_accounts"), tool(access, "list_accounts")]);
+  assert.equal(google.asked.filter(({ url }) => url.endsWith("/token")).length, 1);
+  assert.ok(google.asked.filter(({ url }) => url.includes("googleads")).every(({ headers }) => headers.get("authorization") === "Bearer google-2"));
+});
+
+test("when Google ends the sign-in, Claude has to sign in again", async () => {
+  google.validFor = 60;
+  const { access, clientId, refresh } = await signIn();
+  google.refuseRenewal = "internal_failure";
+  assert.equal((await rpc(access, "tools/list")).status, 503, "only a disturbance");
+  google.refuseRenewal = "invalid_grant";
+  assert.equal((await rpc(access, "tools/list")).status, 401);
+  assert.equal((await renew(clientId, refresh)).status, 400);
+});
+
+// ---- tools ---------------------------------------------------------------------------------
+
+test("the protocol: start, list, unknown methods", async () => {
+  const { access } = await signIn();
+  const start: any = await (await rpc(access, "initialize", { protocolVersion: "2025-06-18", capabilities: {} })).json();
+  assert.equal(start.result.protocolVersion, "2025-06-18");
+  assert.match(start.result.instructions, /confirm_token/);
+  const { result }: any = await (await rpc(access, "tools/list")).json();
+  assert.equal(result.tools.length, 35);
+  const budget = result.tools.find((t: any) => t.name === "set_campaign_budget");
+  assert.deepEqual(budget.inputSchema.required, ["campaign_id", "daily_amount"]);
+  assert.doesNotMatch(JSON.stringify(result.tools), /"optional"|\\n {2}/);
+  assert.equal(((await (await rpc(access, "server/discover")).json()) as any).error.code, -32601);
+  const headers = { authorization: `Bearer ${access}` };
+  assert.equal((await call("/mcp", { headers })).status, 405);
+  assert.equal((await call("/mcp", json({ jsonrpc: "2.0", method: "notifications/initialized" }, headers))).status, 202);
+  assert.equal((await call("/mcp", { method: "POST", headers, body: "{" })).status, 400);
+});
+
+test("unlock, change a budget and undo it, all in the database", async () => {
+  const { access } = await signIn();
+  const change = { campaign_id: "555", daily_amount: 50 };
+  assert.match(await tool(access, "set_campaign_budget", change), /^\[profile server, customer 123-456-7890\] Account 123-456-7890 is locked/);
+
+  const unlock = await tool(access, "unlock_account", { customer_id: "123-456-7890" });
+  await tool(access, "unlock_account", { customer_id: "123-456-7890", confirm: true, confirm_token: unlock.confirm_token });
+  const dry = await tool(access, "set_campaign_budget", change);
+  assert.deepEqual([dry.mode, dry.changes[0].old, dry.changes[0].new], ["dry_run", "40.00 EUR", "50.00 EUR"]);
+  assert.equal(google.budget, 40_000_000);
+  assert.match(await tool(access, "set_campaign_budget", { ...change, daily_amount: 55, confirm: true, confirm_token: dry.confirm_token }), /confirm_token/);
+  const done = await tool(access, "set_campaign_budget", { ...change, confirm: true, confirm_token: dry.confirm_token });
+  assert.equal(done.mode, "executed");
+  assert.equal(google.budget, 50_000_000);
+
+  const { changes } = await tool(access, "recent_changes");
+  assert.deepEqual([changes[0].tool, changes[0].user, changes[0].new], ["set_campaign_budget", "me@example.com", "50.00 EUR"]);
+  const undo = await tool(access, "revert_change", { change_id: changes[0].change_id });
+  await tool(access, "revert_change", { change_id: changes[0].change_id, confirm: true, confirm_token: undo.confirm_token });
+  assert.equal(google.budget, 40_000_000);
+
+  google.person = { sub: "u2", email: "colleague@example.com", email_verified: true };
+  const colleague = await signIn();
+  assert.match(await tool(colleague.access, "set_campaign_budget", change), /is locked/, "unlocking counts for one person");
+  assert.equal((await tool(colleague.access, "recent_changes")).changes.length, changes.length + 1, "the log is shared");
+});
+
+test("queries: values as in GAQL, and help with unknown fields", async () => {
+  const { access } = await signIn();
+  const answer = await tool(access, "run_gaql", { query: "SELECT campaign.id, campaign.name, campaign_budget.amount_micros, campaign.serving_status FROM campaign", max_rows: "5" });
+  assert.deepEqual(answer.rows, [{ "campaign.id": 555, "campaign.name": "Coffee", "campaign_budget.amount_micros": 40000000, "campaign.serving_status": null, "campaign_budget.amount": 40 }]);
+  assert.equal(answer.currency, "EUR");
+  assert.match(google.asked.at(-2)!.body.query, / LIMIT 6$/);
+  assert.match(await tool(access, "run_gaql", { query: "SELECT campaign.start_date FROM campaign" }), /UNRECOGNIZED_FIELD.*Similar fields: campaign\.start_date_time/);
+  assert.match(await tool(access, "run_gaql", { sql: "x" }), /Unknown argument\(s\): sql/);
+  assert.match(await tool(access, "nonsense"), /There is no tool/);
+});
+
+// ---- customers --------------------------------------------------------------------------------
+
+const newCustomer = async (name: string): Promise<string> => ((await (await call("/admin/customers", { ...json({ name }), headers: ADMIN })).json()) as any).link;
+const setUp = (link: string, clientId: string) => call(link.split("#")[0], json({ code: link.split("#")[1], clientId, clientSecret: "GOCSPX-customer", users: "me@example.com", maxDailyBudget: "25,5" }));
+
+test("the customer pages need the password", async () => {
+  assert.equal((await call("/admin")).status, 200);
+  assert.equal((await call("/admin/customers", { headers: { authorization: "Bearer wrong" } })).status, 401);
+  assert.equal((await call("/admin/customers", { method: "POST", body: "{}" })).status, 401);
+});
+
+test("a customer has an own server with an own Google project", async () => {
+  const link = await newCustomer("bakery");
+  assert.equal((await call("/c/bakery/mcp", json({}))).status, 403, "not set up yet");
+  assert.equal((await setUp(link, "wrong")).status, 400);
+  assert.equal((await setUp(link, "bakery.apps.googleusercontent.com")).status, 200);
+  assert.equal((await setUp(link, "evil.apps.googleusercontent.com")).status, 403, "the link works once");
+
+  const own = await signIn();
+  const theirs = await signIn("/c/bakery");
+  assert.equal(theirs.google.searchParams.get("client_id"), "bakery.apps.googleusercontent.com");
+  const profile = await tool(theirs.access, "show_profile", {}, "/c/bakery");
+  assert.deepEqual([profile.profile, profile.max_daily_budget], ["bakery", 25.5]);
+  assert.deepEqual((await tool(theirs.access, "recent_changes", {}, "/c/bakery")).changes, []);
+  assert.equal((await rpc(own.access, "ping", {}, "/c/bakery")).status, 401, "tokens fit only one server");
+  assert.equal((await rpc(theirs.access, "ping")).status, 401);
+  const crossed = await call("/c/bakery/token", form({ grant_type: "refresh_token", client_id: own.clientId, refresh_token: own.refresh }));
+  assert.equal(crossed.status, 400);
+
+  const unauthorized = await call("/c/bakery/mcp", json({}));
+  const metadata: any = await (await call(/resource_metadata="([^"]+)"/.exec(unauthorized.headers.get("www-authenticate")!)![1])).json();
+  assert.deepEqual(metadata.authorization_servers, [`${ORIGIN}/c/bakery`]);
+  assert.equal(((await (await call("/.well-known/oauth-authorization-server/c/bakery")).json()) as any).issuer, `${ORIGIN}/c/bakery`);
+});
+
+test("blocking works at once and keeps the data, deleting does not", async () => {
+  await setUp(await newCustomer("florist"), "florist.apps.googleusercontent.com");
+  const { access } = await signIn("/c/florist");
+  const act = (method: string, path: string) => call(`/admin/customers/florist${path}`, { method, headers: ADMIN });
+  const status = async () => ((await (await call("/admin/customers", { headers: ADMIN })).json()) as any[]).find((c) => c.name === "florist")?.status;
+  await act("POST", "/block");
+  assert.deepEqual([(await rpc(access, "ping", {}, "/c/florist")).status, await status()], [403, "blocked"]);
+  await act("POST", "/unblock");
+  assert.deepEqual([(await rpc(access, "ping", {}, "/c/florist")).status, await status()], [200, "active"]);
+  await act("DELETE", "");
+  assert.deepEqual([(await rpc(access, "ping", {}, "/c/florist")).status, await status()], [404, undefined]);
+  await setUp(await newCustomer("florist"), "florist.apps.googleusercontent.com");
+  assert.equal((await rpc(access, "ping", {}, "/c/florist")).status, 401, "a new customer with the same name starts empty");
+});
+
+test("other addresses do not exist", async () => {
+  for (const path of ["/wp-login.php", "/c/bakery", "/c/bakery/admin", "/.well-known/other", "/setup/nobody"]) assert.equal((await call(path)).status, 404, path);
+  assert.equal((await call("https://ads-pilot.someone.workers.dev/mcp")).status, 404, "only the address in PUBLIC_URL");
+});

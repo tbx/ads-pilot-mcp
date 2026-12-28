@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Tobias Leingruber
 // SPDX-License-Identifier: AGPL-3.0-only
-// The two pages people see: /admin for the operator, /setup/<name> for a customer. In German, like the service.
+// The pages people see, in German like the service: /admin for the operator, /setup/<name> for a customer, and the
+// steps of the sign-in.
+
+import { randomCode } from "./crypto.ts";
 
 const STYLE = `
   :root { color-scheme: dark; --bg: #101010; --soft: #1a1a1a; --fg: #f3f1ee; --muted: #a8a4a0; --line: #3a3a3a; --brand: #12823a; --bad: #ef7a6b; }
@@ -17,6 +20,7 @@ const STYLE = `
   input, textarea { width: 100%; margin-top: 6px; padding: 12px; font: inherit; color: var(--fg); background: var(--soft); border: 1px solid var(--line); border-radius: 4px; }
   button { font: inherit; font-weight: 600; min-height: 44px; padding: 8px 18px; border-radius: 4px; border: 1px solid var(--line); background: transparent; color: var(--fg); cursor: pointer; }
   button.main { background: var(--brand); border-color: var(--brand); color: #fff; margin-top: 24px; }
+  button.next { margin-top: 24px; }
   button:disabled { opacity: .5; cursor: default; }
   :focus-visible { outline: 3px solid var(--brand); outline-offset: 2px; }
   .bad { color: var(--bad); } .box { border: 1px solid var(--line); border-radius: 6px; padding: 18px; margin: 18px 0; }
@@ -25,13 +29,44 @@ const STYLE = `
   [hidden] { display: none !important; }
 `;
 
-const shell = (nonce, title, body, script) => `<!doctype html>
+const shell = (nonce: string, title: string, body: string, script = "") => `<!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><title>${title}</title><style nonce="${nonce}">${STYLE}</style></head>
-<body><main>${body}</main><script nonce="${nonce}">${script}</script></body></html>`;
+<body><main>${body}</main>${script && `<script nonce="${nonce}">${script}</script>`}</body></html>`;
+
+/** A page as an answer. It may only use its own style and script. */
+export function html(page: (nonce: string) => string, status = 200): Response {
+  const nonce = randomCode();
+  return new Response(page(nonce), {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      // No rule for form-action: browsers would apply it to the way from our form on to Google, too.
+      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; ` +
+        "base-uri 'none'; frame-ancestors 'none'",
+      "referrer-policy": "no-referrer",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+/** One sentence and what to do next. Only fixed texts, nothing from the request. */
+export const messagePage = (title: string, text: string) => (nonce: string) => shell(nonce, title, `<h1>${title}</h1><p>${text}</p>`);
+
+/** action, attempt and host come from this server, not from the request. */
+export const consentPage = (action: string, attempt: string, host: string) => (nonce: string) => shell(nonce, "Ads-Pilot verbinden", `
+<h1>Ads-Pilot mit ${host.startsWith("claude.") ? "Claude" : "Claude Code"} verbinden?</h1>
+<p>Danach fragt Google, ob Ads-Pilot auf Ihr Google Ads zugreifen darf. Bitte dort das Häkchen für Google Ads setzen.</p>
+<p>Lesen geht dann in allen Ihren Konten. Ändern geht erst, wenn Sie ein Konto im Gespräch freigeben, und Claude zeigt jede Änderung vorher.</p>
+<p class="muted">Sie kehren danach zurück zu: <b>${host}</b>${host.startsWith("claude.") ? "" : ". Das ist ein Programm auf diesem Computer. Nur weiter, wenn Sie die Verbindung gerade selbst gestartet haben."}</p>
+<form method="post" action="${action}">
+  <input type="hidden" name="attempt" value="${attempt}">
+  <div class="row"><button class="main" name="answer" value="yes">Weiter zu Google</button><button class="next" name="answer" value="no">Abbrechen</button></div>
+</form>`);
 
 /** url: the customer's address on this server, made of checked characters only */
-export const setupPage = (nonce, url) => shell(nonce, "Ads-Pilot einrichten", `
+export const setupPage = (url: string) => (nonce: string) => shell(nonce, "Ads-Pilot einrichten", `
 <div id="form">
   <h1>Ads-Pilot einrichten</h1>
   <p>Sie verbinden Ihr eigenes Google-Projekt mit Ads-Pilot. Das dauert beim ersten Mal etwa 15 Minuten.</p>
@@ -97,7 +132,7 @@ form.addEventListener("submit", async (event) => {
   button.disabled = false;
 });`);
 
-export const adminPage = (nonce) => shell(nonce, "Ads-Pilot Kunden", `
+export const adminPage = (nonce: string) => shell(nonce, "Ads-Pilot Kunden", `
 <h1>Kunden</h1>
 <form id="login">
   <label>Zugangsschlüssel<small>Der Wert von ADMIN_TOKEN.</small><input type="password" autocomplete="current-password" required></label>

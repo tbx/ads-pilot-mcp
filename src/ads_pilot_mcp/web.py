@@ -11,7 +11,7 @@ The same tools and guardrails as the local version. What is different:
 - Sign-ins, unlocked accounts and the change log are stored encrypted (store.py).
 
 One process serves one team with one Google Cloud project. Several customers means several
-processes with separate storage and separate keys (deploy/cloudflare does this).
+processes with separate storage and separate keys. On Cloudflare, worker/ does this without Python.
 """
 
 from __future__ import annotations

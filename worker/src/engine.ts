@@ -1,0 +1,286 @@
+// Copyright (C) 2026 Tobias Leingruber
+// SPDX-License-Identifier: AGPL-3.0-only
+// Every change follows the same two calls:
+//
+// 1. Dry run (confirm=false, the default): read the current values, build the operations, let Google validate
+//    them (validateOnly) and return old and new values plus a confirm_token. Nothing changes.
+// 2. Execute (confirm=true + that confirm_token): the plan is built again from the live account. Only if it is
+//    identical to the dry run (same token) is it sent for real, and every change is written to the change log.
+//
+// Guardrails: changes only in accounts the user has unlocked one by one (access.ts); there, Google decides what
+// the sign-in may do. No deletes of campaigns, ad groups, ads or keywords, no billing, users or account settings.
+// Risky changes are not blocked but carry critical warnings, which need confirm_critical=true on top.
+
+import { type Access, mayChange } from "./access.ts";
+import type { GoogleAds, MutateResult, Service } from "./ads.ts";
+import { formatId, type Profile, Refused } from "./config.ts";
+import { hmac } from "./crypto.ts";
+import { unique } from "./format.ts";
+
+export const TOKEN_MINUTES = 15;
+
+/** Tools that always need the extra confirmation, and why. Accounts limited to "standard" refuse them. */
+export const CRITICAL_TOOLS: Record<string, string> = {
+  set_bidding_strategy: "This changes the bid strategy: Google bids differently from then on, and results can swing for 1 to 2 weeks.",
+  manage_portfolio_bidding_strategy: "This changes a bid strategy shared by several campaigns: results of all of them can swing for 1 to 2 weeks.",
+  set_conversion_action_status: "This changes what counts as a conversion, and with it what smart bidding optimizes for.",
+  set_conversion_action_settings: "This changes how conversions count, and with it what smart bidding optimizes for.",
+};
+
+export interface Change {
+  object: string; // readable, e.g. "keyword 'espresso beans' [PHRASE] in ad group 'Espresso'"
+  field: string;
+  old: any;
+  new: any;
+  resource: string;
+  object_type?: string; // e.g. "campaign_negative_keyword"
+  object_id?: string; // e.g. the campaign or list the change belongs to
+  name?: string; // e.g. the keyword text
+}
+
+export type Operation = Record<string, any>;
+
+export class Plan {
+  service: Service;
+  operations: Operation[] = [];
+  changes: Change[] = [];
+  warnings: string[] = [];
+  /** Warnings the user must accept separately (confirm_critical=true) */
+  critical: string[];
+  /** true: one operation per change, good ones go through even if others fail */
+  partialFailure: boolean;
+  /** Extra fields for every log entry of this plan */
+  logExtra: Record<string, unknown> = {};
+
+  constructor(service: Service, options: { partialFailure?: boolean; critical?: string[] } = {}) {
+    this.service = service;
+    this.partialFailure = options.partialFailure ?? false;
+    this.critical = options.critical ?? [];
+  }
+
+  add(operation: Operation, change: Change): void {
+    this.operations.push(operation);
+    this.changes.push(change);
+  }
+}
+
+export interface LogEntry extends Omit<Change, "object_type" | "object_id" | "name"> {
+  change_id: string;
+  time: string;
+  profile: string;
+  user?: string;
+  customer_id: string;
+  tool: string;
+  object_type: string | null;
+  object_id: string | null;
+  name: string | null;
+  [extra: string]: unknown;
+}
+
+export interface ChangeLog {
+  append(entries: LogEntry[]): Promise<void>;
+  find(changeId: string): Promise<LogEntry | null>;
+  /** Newest first */
+  recent(limit: number): Promise<LogEntry[]>;
+}
+
+export interface Confirmation { confirm: boolean; confirmToken: string | null; confirmCritical: boolean }
+
+const shown = ({ object, field, old, new: value }: Change) => ({ object, field, old, new: value });
+
+export class Writer {
+  profile: Profile;
+  ads: GoogleAds;
+  access: Access;
+  log: ChangeLog;
+  secret: string;
+  user: string;
+  now: () => number;
+
+  /** secret: key for the confirm tokens. user: email address of the person signed in, part of token and log. */
+  constructor(options: { profile: Profile; ads: GoogleAds; access: Access; log: ChangeLog; secret: string; user: string; now?: () => number }) {
+    this.profile = options.profile;
+    this.ads = options.ads;
+    this.access = options.access;
+    this.log = options.log;
+    this.secret = options.secret;
+    this.user = options.user;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Dry run or execute one plan. originalTool: for revert_change, the tool whose change is reverted; its rules apply. */
+  async run(tool: string, cid: string, login: string | null, build: () => Promise<Plan>, confirmation: Confirmation, originalTool = tool): Promise<Record<string, any>> {
+    await this.checkAccess(cid, originalTool);
+    const { name } = await this.ads.accountInfo(cid, login);
+    const where = { profile: this.profile.name, customer_id: formatId(cid), account_name: name };
+
+    const plan = await build();
+    if (!plan.changes.length) {
+      return { ...where, mode: "no_change", message: "Everything already has the requested value.", warnings: plan.warnings };
+    }
+    if (plan.partialFailure && plan.operations.length !== plan.changes.length) throw new Error("partialFailure needs one operation per change");
+    if (CRITICAL_TOOLS[originalTool]) plan.critical.unshift(CRITICAL_TOOLS[originalTool]);
+    if (!confirmation.confirm) return { ...where, ...(await this.dryRun(tool, cid, login, plan)) };
+
+    await this.checkToken(tool, cid, plan, confirmation.confirmToken);
+    if (plan.critical.length && !confirmation.confirmCritical) {
+      throw new Refused("Nothing was changed. This change has critical warnings the user must accept separately: " +
+        `${plan.critical.join(" ")} Ask the user, then repeat with confirm_critical=true.`);
+    }
+    const { failures } = await this.send(cid, login, plan, false);
+    const done = plan.changes.filter((_, i) => !failures.has(i));
+    const ids = await this.record(tool, cid, done, { account_name: name || null, ...plan.logExtra });
+    const result: Record<string, any> = {
+      ...where, mode: "executed", message: "Changes are live and logged.",
+      changes: done.map((change, i) => ({ ...shown(change), change_id: ids[i] })), warnings: plan.warnings,
+    };
+    if (plan.critical.length) result.critical_warnings = plan.critical;
+    if (failures.size) {
+      result.mode = "partially_executed";
+      result.message = `${done.length} of ${plan.changes.length} changes are live and logged. The others failed.`;
+      result.failed = [...failures].sort(([a], [b]) => a - b).filter(([i]) => plan.changes[i])
+        .map(([i, error]) => ({ ...shown(plan.changes[i]), error }));
+    }
+    return result;
+  }
+
+  private async dryRun(tool: string, cid: string, login: string | null, plan: Plan): Promise<Record<string, any>> {
+    const { failures } = await this.send(cid, login, plan, true);
+    if (failures.size === plan.changes.length) {
+      throw new Refused(`Google rejects every change: ${unique([...failures.values()]).sort().join("; ")}`);
+    }
+    const result: Record<string, any> = {
+      mode: "dry_run",
+      message: "Validated by Google. Nothing was changed.",
+      changes: plan.changes.map((change, i) => ({ ...shown(change), ...(failures.has(i) ? { would_fail: failures.get(i) } : {}) })),
+      warnings: plan.warnings,
+      confirm_token: await this.token(tool, cid, plan, this.seconds()),
+      next_step: "Show these changes to the user. Only after the user explicitly approves them, call this tool again with " +
+        "exactly the same arguments plus confirm=true and this confirm_token.",
+      confirm_token_valid_minutes: TOKEN_MINUTES,
+    };
+    if (plan.critical.length) {
+      result.critical_warnings = plan.critical;
+      result.next_step = "Show these changes to the user, with the account name, and put the critical_warnings first. Ask the " +
+        "user explicitly whether to go ahead despite them. Only after a clear yes to that, call this tool again with exactly " +
+        "the same arguments plus confirm=true, confirm_critical=true and this confirm_token.";
+    }
+    if (failures.size) {
+      result.message = `Validated by Google. ${failures.size} of ${plan.changes.length} changes would fail (see would_fail); ` +
+        "the others would go through. Nothing was changed.";
+    }
+    return result;
+  }
+
+  private async checkAccess(cid: string, tool: string): Promise<void> {
+    const account = formatId(cid);
+    const access = await this.access.of(cid);
+    if (access === "locked") {
+      throw new Refused(`Account ${account} is locked: reading works, changing does not. Every account is unlocked once, on its ` +
+        "own. Ask the user whether ads-pilot may make changes in this account, naming it. If yes, use unlock_account, then " +
+        "repeat this call.");
+    }
+    if (access === "read_only") throw this.readOnly(cid, "Reading still works. ");
+    if (access === "standard" && CRITICAL_TOOLS[tool]) {
+      throw new Refused(`Account ${account} is limited to standard in the profile file '${this.profile.name}': no bid strategies, ` +
+        "portfolios or conversion actions. Only the user can lift that, by removing the line from the file.");
+    }
+  }
+
+  private readOnly(cid: string, note = ""): Refused {
+    return new Refused(`Account ${formatId(cid)} is set to read_only in the profile file '${this.profile.name}'. ${note}` +
+      "Only the user can change that, in the file.");
+  }
+
+  /** Unlock exactly one client account for changes, in the same two steps as every change. */
+  async unlock(cid: string, login: string | null, confirmation: Confirmation): Promise<Record<string, any>> {
+    const tool = "unlock_account";
+    const account = formatId(cid);
+    const access = await this.access.of(cid);
+    if (access === "read_only") throw this.readOnly(cid);
+    const { name, manager, status } = await this.ads.accountInfo(cid, login);
+    const where = { profile: this.profile.name, customer_id: account, account_name: name };
+    if (access !== "locked") return { ...where, mode: "no_change", access, message: "This account is already unlocked." };
+    if (manager === null) throw new Refused(`Google returned no details for account ${account}, so it stays locked.`);
+    if (manager) {
+      throw new Refused(`${account} '${name}' is a manager account. Manager accounts cannot be unlocked, and would not open ` +
+        "their clients. Unlock the client accounts one by one.");
+    }
+    const plan = new Plan("customers");
+    plan.changes.push({ object: `account '${name}' (${account})`, field: "changes_allowed", old: false, new: true,
+      resource: `customers/${cid}`, object_type: "account", object_id: cid, name });
+    if (!confirmation.confirm) {
+      return {
+        ...where, mode: "dry_run", account_status: status,
+        message: `Nothing is unlocked yet. This would allow changes in '${name}' (${account}) and in no other account, from now ` +
+          "on. What is possible there is decided by the rights of your Google login.",
+        confirm_token: await this.token(tool, cid, plan, this.seconds()),
+        next_step: "Ask the user whether to unlock exactly this account, naming it. Only after a clear yes, call unlock_account " +
+          "again with the same arguments plus confirm=true and this confirm_token.",
+        confirm_token_valid_minutes: TOKEN_MINUTES,
+      };
+    }
+    await this.checkToken(tool, cid, plan, confirmation.confirmToken);
+    await this.access.decide(cid, true, name);
+    await this.record(tool, cid, plan.changes, { account_name: name || null });
+    return { ...where, mode: "executed", access: await this.access.of(cid),
+      message: `'${name}' (${account}) is unlocked. It stays unlocked until lock_account. Every change still starts as a dry run.` };
+  }
+
+  /** Lock one account again. Takes effect at once: it only makes things safer. */
+  async lock(cid: string): Promise<Record<string, any>> {
+    const account = formatId(cid);
+    const where = { profile: this.profile.name, customer_id: account };
+    if (!mayChange(await this.access.of(cid))) {
+      return { ...where, mode: "no_change", message: "No changes are allowed in this account already." };
+    }
+    await this.access.decide(cid, false);
+    await this.record("lock_account", cid, [{ object: `account ${account}`, field: "changes_allowed", old: true, new: false,
+      resource: `customers/${cid}`, object_type: "account", object_id: cid }]);
+    return { ...where, mode: "executed", access: "locked", message: `${account} is locked. Reading still works.` };
+  }
+
+  private send(cid: string, login: string | null, plan: Plan, validateOnly: boolean): Promise<MutateResult> {
+    return this.ads.mutate(cid, plan.service, plan.operations, login, { validateOnly, partialFailure: plan.partialFailure });
+  }
+
+  private seconds = (): number => Math.floor(this.now() / 1000);
+
+  /** Covers account, tool, planned changes, signed-in person and time: a token fits nothing else. */
+  private async token(tool: string, cid: string, plan: Plan, issued: number): Promise<string> {
+    const payload = [this.profile.name, cid, tool, this.user, issued, plan.changes, plan.critical];
+    return `${issued}.${await hmac(this.secret, JSON.stringify(payload))}`;
+  }
+
+  private async checkToken(tool: string, cid: string, plan: Plan, token: string | null): Promise<void> {
+    const issued = Number(/^(\d+)\./.exec(token ?? "")?.[1] ?? NaN);
+    if (this.seconds() - issued > TOKEN_MINUTES * 60) {
+      throw new Refused(`confirm_token expired (valid ${TOKEN_MINUTES} minutes). Run the dry run again.`);
+    }
+    if (!token || Number.isNaN(issued) || token !== (await this.token(tool, cid, plan, issued))) {
+      throw new Refused("confirm_token missing or not matching. Either the arguments differ from the dry run, the account " +
+        "changed in the meantime, or the server was restarted. Run the dry run again.");
+    }
+  }
+
+  /** One log entry per change. Returns the change_ids. */
+  private async record(tool: string, cid: string, changes: Change[], extra: Record<string, unknown> = {}): Promise<string[]> {
+    const time = new Date(this.now()).toISOString();
+    const entries = changes.map((change): LogEntry => ({
+      change_id: crypto.randomUUID().replaceAll("-", "").slice(0, 12),
+      time,
+      profile: this.profile.name,
+      ...(this.user ? { user: this.user } : {}),
+      customer_id: formatId(cid),
+      tool,
+      ...shown(change),
+      resource: change.resource,
+      object_type: change.object_type || null,
+      object_id: change.object_id || null,
+      name: change.name || null,
+      ...extra,
+    }));
+    await this.log.append(entries);
+    return entries.map((entry) => entry.change_id);
+  }
+}
