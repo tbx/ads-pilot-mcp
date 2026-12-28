@@ -123,8 +123,8 @@ def last_bidding_change(ads: Ads, cid: str, login: str | None, campaign_id: str,
 
 def check_values(strategy: str, target_cpa: float | None, target_roas_percent: float | None,
                  cpc_bid_ceiling: float | None, impression_share_location: str | None,
-                 impression_share_percent: float | None, profile: Profile) -> None:
-    """Only the values that belong to the strategy, within the profile's limits."""
+                 impression_share_percent: float | None, profile: Profile) -> list[str]:
+    """Only the values that belong to the strategy. Returns a critical warning per profile limit they exceed."""
     if target_cpa is not None and strategy not in ("MAXIMIZE_CONVERSIONS", "TARGET_CPA"):
         raise WriteRefused("target_cpa only goes with MAXIMIZE_CONVERSIONS.")
     if target_roas_percent is not None and strategy not in ("MAXIMIZE_CONVERSION_VALUE", "TARGET_ROAS"):
@@ -137,19 +137,22 @@ def check_values(strategy: str, target_cpa: float | None, target_roas_percent: f
                         ("cpc_bid_ceiling", cpc_bid_ceiling)):
         if value is not None and value <= 0:
             raise WriteRefused(f"{name} must be greater than 0.")
+    critical = []
     if target_cpa is not None and profile.max_target_cpa is not None and target_cpa > profile.max_target_cpa:
-        raise WriteRefused(f"{target_cpa:.2f} is above this profile's max_target_cpa of {profile.max_target_cpa:.2f}.")
+        critical.append(f"{target_cpa:.2f} is above this profile's max_target_cpa of {profile.max_target_cpa:.2f}.")
     if strategy in ("TARGET_SPEND", "TARGET_IMPRESSION_SHARE") and profile.max_cpc is not None:
         if cpc_bid_ceiling is None:
-            raise WriteRefused(f"This profile sets max_cpc ({profile.max_cpc:.2f}), so cpc_bid_ceiling is required.")
-        if cpc_bid_ceiling > profile.max_cpc:
-            raise WriteRefused(f"cpc_bid_ceiling {cpc_bid_ceiling:.2f} is above this profile's max_cpc of "
-                               f"{profile.max_cpc:.2f}.")
+            critical.append(f"No cpc_bid_ceiling, although this profile sets max_cpc ({profile.max_cpc:.2f}): Google may "
+                            "pay any price per click within the budget.")
+        elif cpc_bid_ceiling > profile.max_cpc:
+            critical.append(f"cpc_bid_ceiling {cpc_bid_ceiling:.2f} is above this profile's max_cpc of "
+                            f"{profile.max_cpc:.2f}.")
     if strategy == "TARGET_IMPRESSION_SHARE":
         if str(impression_share_location or "").upper() not in LOCATIONS:
             raise WriteRefused(f"impression_share_location must be one of: {', '.join(LOCATIONS)}.")
         if impression_share_percent is None or not 0 < impression_share_percent <= 100:
             raise WriteRefused("impression_share_percent must be between 1 and 100.")
+    return critical
 
 
 def apply_standard(client, campaign, strategy: str, target_cpa: float | None, target_roas_percent: float | None,
@@ -214,8 +217,8 @@ def plan_bidding_strategy(ads: Ads, cid: str, login: str | None, campaign_id: st
         raise WriteRefused(f"{label} is a {channel} campaign. ads-pilot switches strategies only for Search and "
                            "Performance Max campaigns.")
 
-    check_values(strategy, target_cpa, target_roas_percent, cpc_bid_ceiling, impression_share_location,
-                 impression_share_percent, profile)
+    critical = check_values(strategy, target_cpa, target_roas_percent, cpc_bid_ceiling, impression_share_location,
+                            impression_share_percent, profile)
     client = ads.client(login)
     op = client.get_type("CampaignOperation")
     op.update.resource_name = row["campaign.resource_name"]
@@ -223,13 +226,13 @@ def plan_bidding_strategy(ads: Ads, cid: str, login: str | None, campaign_id: st
                                 impression_share_location, impression_share_percent)
 
     old = current_state(row)
-    plan = Plan("CampaignService", "mutate_campaigns")
+    plan = Plan("CampaignService", "mutate_campaigns", critical=critical)
     if old == new:
         return plan
     target_key = {"MAXIMIZE_CONVERSIONS": "target_cpa", "MAXIMIZE_CONVERSION_VALUE": "target_roas_percent"}.get(strategy)
     if old["strategy"] == strategy and target_key and old.get(target_key) and new.get(target_key) and not is_revert:
         raise WriteRefused(f"{label} already uses {LABELS[strategy]} with a target. To change the target, use "
-                           "set_bidding_target (it keeps the step limit).")
+                           "set_bidding_target (it checks the step size).")
     client.copy_from(op.update_mask, _mask(*paths))
     plan.operations.append(op)
     plan.changes.append(Change(f"bid strategy of {label}: {describe(old, currency)} -> {describe(new, currency)}",

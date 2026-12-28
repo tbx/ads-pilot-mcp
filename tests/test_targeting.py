@@ -27,6 +27,9 @@ class FakeAccount:
         self.languages = ["1001"]
         self.network = {"target_search_network": False, "target_content_network": False}
 
+    def account_info(self, customer_id, login_customer_id=None):
+        return {"name": "Fjord Coffee", "manager": False, "status": "ENABLED"}
+
     def client(self, login_customer_id=None):
         return self._client
 
@@ -119,7 +122,7 @@ def test_wrong_token_and_other_account_are_refused(server, account, tool, args):
     call(server, tool, **args)
     with pytest.raises(ToolError, match="confirm_token"):
         call(server, tool, **args, confirm=True, confirm_token="1.abc")
-    with pytest.raises(ToolError, match="read_only"):
+    with pytest.raises(ToolError, match="is locked"):
         call(server, tool, **args, customer_id="111-222-3333")
     assert all(v for v, *_ in account.mutations)
 

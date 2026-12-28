@@ -22,6 +22,8 @@ NEG_LEVELS = {"campaign_negative_keyword": "campaign", "ad_group_negative_keywor
               "shared_list_negative_keyword": "shared_list", "account_negative_keyword": "account"}
 NOT_REVERTIBLE = {
     "add_keywords": "Keywords cannot be deleted with ads-pilot. Pause the keyword instead (set_status).",
+    "unlock_account": "Use lock_account to lock the account again.",
+    "lock_account": "Use unlock_account to unlock the account again.",
 }
 
 

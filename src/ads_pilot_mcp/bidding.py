@@ -59,8 +59,6 @@ def plan_bidding_target(ads: Ads, cid: str, login: str | None, campaign_id: str,
         new = round(float(target_cpa), 2)
         if new <= 0:
             raise WriteRefused("target_cpa must be greater than 0.")
-        if max_target_cpa is not None and new > max_target_cpa:
-            raise WriteRefused(f"{new:.2f} is above this profile's max_target_cpa of {max_target_cpa:.2f}.")
         old_text, new_text, value = f"{old:.2f} {currency}".strip(), f"{new:.2f} {currency}".strip(), int(round(new * 100)) * 10_000
         name = "target CPA"
     else:
@@ -82,9 +80,11 @@ def plan_bidding_target(ads: Ads, cid: str, login: str | None, campaign_id: str,
     if old == new:
         return plan
     change = (new - old) / old * 100
+    if target_cpa is not None and max_target_cpa is not None and new > max_target_cpa:
+        plan.critical.append(f"{new:.2f} is above this profile's max_target_cpa of {max_target_cpa:.2f}.")
     if abs(change) > max_change_percent:
-        raise WriteRefused(f"From {old_text} to {new_text} is a change of {change:+.0f}%. This profile allows at most "
-                           f"{max_change_percent:.0f}% per step (max_target_change_percent). Change it in smaller steps.")
+        plan.critical.append(f"From {old_text} to {new_text} is a change of {change:+.0f}%, more than the "
+                             f"{max_change_percent:.0f}% per step in this profile (max_target_change_percent).")
     client = ads.client(login)
     op = client.get_type("CampaignOperation")
     op.update.resource_name = row["campaign.resource_name"]
@@ -113,8 +113,6 @@ def plan_keyword_bid(ads: Ads, cid: str, login: str | None, object_type: str, id
     new = round(float(max_cpc), 2)
     if new <= 0:
         raise WriteRefused("max_cpc must be greater than 0.")
-    if max_cpc_limit is not None and new > max_cpc_limit:
-        raise WriteRefused(f"{new:.2f} is above this profile's max_cpc of {max_cpc_limit:.2f}.")
 
     if object_type == "keyword":
         table, collection, extra = "ad_group_criterion", "adGroupCriteria", (
@@ -136,6 +134,8 @@ def plan_keyword_bid(ads: Ads, cid: str, login: str | None, object_type: str, id
     service, method, operation = (("AdGroupCriterionService", "mutate_ad_group_criteria", "AdGroupCriterionOperation")
                                   if object_type == "keyword" else ("AdGroupService", "mutate_ad_groups", "AdGroupOperation"))
     plan = Plan(service, method, partial_failure=True)
+    if max_cpc_limit is not None and new > max_cpc_limit:
+        plan.critical.append(f"{new:.2f} is above this profile's max_cpc of {max_cpc_limit:.2f}.")
     for rn in names:
         r = found[rn]
         currency = r.get("customer.currency_code") or ""
@@ -163,8 +163,7 @@ def plan_keyword_bid(ads: Ads, cid: str, login: str | None, object_type: str, id
             continue
         reference = old or _money(r.get("ad_group.cpc_bid_micros"))
         if max_cpc_limit is None and reference and new > 2 * reference:
-            plan.warnings.append(f"{label}: {new:.2f} is more than double the current {reference:.2f}. "
-                                 "Set max_cpc in the profile to cap bids.")
+            plan.critical.append(f"{label}: {new:.2f} is more than double the current {reference:.2f}.")
         op = client.get_type(operation)
         op.update.resource_name = rn
         op.update.cpc_bid_micros = int(round(new * 100)) * 10_000

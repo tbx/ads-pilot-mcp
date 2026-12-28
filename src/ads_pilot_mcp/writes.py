@@ -11,10 +11,10 @@ Every write follows the same two calls:
    the live account. Only if it is identical to the dry run (same token) is it
    sent for real, and every change is written to logs/changes.jsonl.
 
-Guardrails: writes only for accounts whose access level in the profile allows the tool
-(read_only / standard / full), no deletes of campaigns, ad groups, ads or keywords, no billing,
-users or account settings. Campaign budgets only up to the profile's max_daily_budget and in
-limited steps.
+Guardrails: writes only in accounts the user has unlocked one by one (access.py); there, Google decides
+what the login may do. No deletes of campaigns, ad groups, ads or keywords, no billing, users or
+account settings. Risky changes (above the profile's money limits, bid strategies, conversion actions)
+are not blocked but carry critical warnings, which need confirm_critical=true on top of confirm=true.
 """
 
 from __future__ import annotations
@@ -33,8 +33,9 @@ from typing import Any, Callable
 
 from google.protobuf.field_mask_pb2 import FieldMask
 
+from .access import Access
 from .ads import Ads, MutateResult
-from .config import LEVELS, Profile, format_customer_id
+from .config import Profile, format_customer_id
 
 MAX_ITEMS = 50
 TOKEN_TTL_SECONDS = 15 * 60  # confirm tokens of tools that use expiry are valid this long
@@ -44,13 +45,16 @@ DAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUN
 MINUTES = {0: "ZERO", 15: "FIFTEEN", 30: "THIRTY", 45: "FORTY_FIVE"}
 
 
-# Tools that need the access level "full". Every other write tool needs "standard".
-FULL_LEVEL_TOOLS = {"set_bidding_strategy", "manage_portfolio_bidding_strategy", "set_conversion_action_status",
-                    "set_conversion_action_settings"}
-
-
-def required_level(tool: str) -> str:
-    return "full" if tool in FULL_LEVEL_TOOLS else "standard"
+# Tools that always need the extra confirmation, and why. Accounts limited to "standard" in the profile refuse them.
+CRITICAL_TOOLS = {
+    "set_bidding_strategy": "This changes the bid strategy: Google bids differently from then on, and results can "
+                            "swing for 1 to 2 weeks.",
+    "manage_portfolio_bidding_strategy": "This changes a bid strategy shared by several campaigns: results of all of "
+                                         "them can swing for 1 to 2 weeks.",
+    "set_conversion_action_status": "This changes what counts as a conversion, and with it what smart bidding "
+                                    "optimizes for.",
+    "set_conversion_action_settings": "This changes how conversions count, and with it what smart bidding optimizes for.",
+}
 
 
 class WriteRefused(Exception):
@@ -76,6 +80,8 @@ class Plan:
     operations: list = field(default_factory=list)
     changes: list[Change] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Warnings the user must accept separately (confirm_critical=true).
+    critical: list[str] = field(default_factory=list)
     # True: one operation per change, good ones go through even if others fail.
     partial_failure: bool = False
     # Extra fields written into every change log line of this plan (e.g. reverted_change_id).
@@ -119,11 +125,13 @@ class ChangeLog:
 
 
 class Writer:
-    def __init__(self, profile: Profile, ads: Ads, log_folder: Path, changelog: ChangeLog | None = None,
-                 secret: bytes | None = None, actor: Callable[[], str | None] | None = None):
+    def __init__(self, profile: Profile, ads: Ads, log_folder: Path | None, access: Access | None = None,
+                 changelog: ChangeLog | None = None, secret: bytes | None = None,
+                 actor: Callable[[], str | None] | None = None):
         """changelog, secret and actor are for the server: where changes are stored, a key for confirm tokens that
         survives restarts, and who is signed in right now (part of the token and of every log entry)."""
         self.profile = profile
+        self.access = access or Access(profile)
         self.ads = ads
         self.changelog = changelog or ChangeLog(log_folder / "changes.jsonl")
         self._secret = secret or secrets.token_bytes(32)  # without a key, tokens are only valid while this process runs
@@ -138,21 +146,15 @@ class Writer:
         confirm: bool,
         confirm_token: str | None,
         ttl: int | None = TOKEN_TTL_SECONDS,
-        level: str | None = None,
+        confirm_critical: bool = False,
+        original_tool: str | None = None,
     ) -> dict[str, Any]:
         """Dry run or execute one plan. The confirm_token expires after ttl seconds (default 15 minutes).
-        level: the access level this write needs (default: from the tool name)."""
-        where = {"profile": self.profile.name, "customer_id": format_customer_id(customer_id)}
-        need = level or required_level(tool)
-        have = self.profile.level_for(customer_id)
-        if have == "read_only":
-            raise WriteRefused(
-                f"Account {format_customer_id(customer_id)} is read_only in profile '{self.profile.name}' (not listed "
-                "under accounts). Writing is refused. Reading still works.")
-        if LEVELS.index(have) < LEVELS.index(need):
-            raise WriteRefused(
-                f"Account {format_customer_id(customer_id)} has the access level {have} in profile "
-                f"'{self.profile.name}'. This change needs {need}. Only the profile file can change that.")
+        original_tool: for revert_change, the tool whose change is reverted; its rules apply."""
+        rules = original_tool or tool
+        self._check_access(customer_id, rules)
+        name = self.ads.account_info(customer_id, login_customer_id).get("name") or ""
+        where = {"profile": self.profile.name, "customer_id": format_customer_id(customer_id), "account_name": name}
 
         plan = build()
         if not plan.changes:
@@ -162,6 +164,8 @@ class Writer:
         if plan.partial_failure and len(plan.operations) != len(plan.changes):
             raise ValueError("partial_failure plans need exactly one operation per change")
         changes = [_public(c) for c in plan.changes]
+        if rules in CRITICAL_TOOLS:
+            plan.critical.insert(0, CRITICAL_TOOLS[rules])
 
         if not confirm:
             result = self._send(customer_id, login_customer_id, plan, validate_only=True)
@@ -183,6 +187,13 @@ class Writer:
                     "tool again with exactly the same arguments plus confirm=true and this confirm_token."
                 ),
             }
+            if plan.critical:
+                out["critical_warnings"] = plan.critical
+                out["next_step"] = (
+                    "Show these changes to the user, with the account name, and put the critical_warnings first. Ask the "
+                    "user explicitly whether to go ahead despite them. Only after a clear yes to that, call this tool "
+                    "again with exactly the same arguments plus confirm=true, confirm_critical=true and this confirm_token."
+                )
             if ttl:
                 out["confirm_token_valid_minutes"] = ttl // 60
             if result.failures:
@@ -191,17 +202,89 @@ class Writer:
             return out
 
         self._check_token(tool, customer_id, plan, confirm_token, ttl)
+        if plan.critical and not confirm_critical:
+            raise WriteRefused("Nothing was changed. This change has critical warnings the user must accept separately: "
+                               + " ".join(plan.critical) + " Ask the user, then repeat with confirm_critical=true.")
         result = self._send(customer_id, login_customer_id, plan, validate_only=False)
         done = [c for i, c in enumerate(plan.changes) if i not in result.failures]
-        ids = self._log(tool, customer_id, done, plan.log_extra)
+        ids = self._log(tool, customer_id, done, {"account_name": name or None, **plan.log_extra})
         out = {**where, "mode": "executed", "message": "Changes are live and logged.",
                "changes": [{**_public(c), "change_id": cid} for c, cid in zip(done, ids)], "warnings": plan.warnings}
+        if plan.critical:
+            out["critical_warnings"] = plan.critical
         if result.failures:
             out["mode"] = "partially_executed"
             out["message"] = f"{len(done)} of {len(plan.changes)} changes are live and logged. The others failed."
             out["failed"] = [{**_public(plan.changes[i]), "error": e} for i, e in sorted(result.failures.items())
                              if 0 <= i < len(plan.changes)]
         return out
+
+    def _check_access(self, customer_id: str, tool: str) -> None:
+        account = format_customer_id(customer_id)
+        access = self.access.access_for(customer_id)
+        if access == "locked":
+            raise WriteRefused(
+                f"Account {account} is locked: reading works, changing does not. Every account is unlocked once, on its "
+                "own. Ask the user whether ads-pilot may make changes in this account, naming it. If yes, use "
+                "unlock_account, then repeat this call.")
+        if access == "read_only":
+            raise WriteRefused(
+                f"Account {account} is set to read_only in the profile file '{self.profile.name}'. Reading still works. "
+                "Only the user can change that, in the file.")
+        if access == "standard" and tool in CRITICAL_TOOLS:
+            raise WriteRefused(
+                f"Account {account} is limited to standard in the profile file '{self.profile.name}': no bid strategies, "
+                "portfolios or conversion actions. Only the user can lift that, by removing the line from the file.")
+
+    def unlock(self, customer_id: str, login_customer_id: str | None, confirm: bool,
+               confirm_token: str | None) -> dict[str, Any]:
+        """Unlock exactly one client account for changes, in the same two steps as every write."""
+        tool, account = "unlock_account", format_customer_id(customer_id)
+        access = self.access.access_for(customer_id)
+        if access == "read_only":
+            raise WriteRefused(f"Account {account} is set to read_only in the profile file '{self.profile.name}'. Only the "
+                               "user can change that, in the file.")
+        info = self.ads.account_info(customer_id, login_customer_id)
+        name = info.get("name") or ""
+        where = {"profile": self.profile.name, "customer_id": account, "account_name": name}
+        if access != "locked":
+            return {**where, "mode": "no_change", "access": access, "message": "This account is already unlocked."}
+        if info.get("manager") is None:
+            raise WriteRefused(f"Google returned no details for account {account}, so it stays locked.")
+        if info["manager"]:
+            raise WriteRefused(f"{account} '{name}' is a manager account. Manager accounts cannot be unlocked, and would "
+                               "not open their clients. Unlock the client accounts one by one.")
+        plan = Plan("", "", changes=[Change(f"account '{name}' ({account})", "changes_allowed", False, True,
+                                            f"customers/{customer_id}", object_type="account", object_id=customer_id,
+                                            name=name)])
+        if not confirm:
+            return {
+                **where, "mode": "dry_run", "account_status": info.get("status"),
+                "message": f"Nothing is unlocked yet. This would allow changes in '{name}' ({account}) and in no other "
+                           "account, from now on. What is possible there is decided by the rights of your Google login.",
+                "confirm_token": self._token(tool, customer_id, plan, int(time.time())),
+                "next_step": "Ask the user whether to unlock exactly this account, naming it. Only after a clear yes, call "
+                             "unlock_account again with the same arguments plus confirm=true and this confirm_token.",
+                "confirm_token_valid_minutes": TOKEN_TTL_SECONDS // 60,
+            }
+        self._check_token(tool, customer_id, plan, confirm_token, TOKEN_TTL_SECONDS)
+        self.access.unlock(customer_id, name)
+        self._log(tool, customer_id, plan.changes, {"account_name": name or None})
+        return {**where, "mode": "executed", "access": self.access.access_for(customer_id),
+                "message": f"'{name}' ({account}) is unlocked. It stays unlocked until lock_account. Every change still "
+                           "starts as a dry run."}
+
+    def lock(self, customer_id: str) -> dict[str, Any]:
+        """Lock one account again. Takes effect at once: it only makes things safer."""
+        account = format_customer_id(customer_id)
+        where = {"profile": self.profile.name, "customer_id": account}
+        if not self.access.is_write_allowed(customer_id):
+            return {**where, "mode": "no_change", "message": "No changes are allowed in this account already."}
+        self.access.lock(customer_id)
+        self._log("lock_account", customer_id, [Change(f"account {account}", "changes_allowed", True, False,
+                                                       f"customers/{customer_id}", object_type="account",
+                                                       object_id=customer_id)])
+        return {**where, "mode": "executed", "access": "locked", "message": f"{account} is locked. Reading still works."}
 
     def _send(self, customer_id: str, login: str | None, plan: Plan, validate_only: bool) -> MutateResult:
         result = self.ads.mutate(customer_id, plan.service, plan.method, plan.operations, login,
@@ -231,7 +314,8 @@ class Writer:
         """HMAC over profile, account, tool, planned changes and signed-in user. With issued, the time is part of it."""
         payload = json.dumps(
             {"profile": self.profile.name, "customer": customer_id, "tool": tool,
-             "changes": [asdict(c) for c in plan.changes], "issued": issued, "user": self._actor()},
+             "changes": [asdict(c) for c in plan.changes], "critical": plan.critical, "issued": issued,
+             "user": self._actor()},
             sort_keys=True,
             default=str,
         )
@@ -687,22 +771,12 @@ def plan_campaign_budget(
     max_daily_budget: float | None,
     max_change_percent: float,
 ) -> Plan:
-    """Change the daily budget of one campaign, within the profile's limits."""
-    if max_daily_budget is None:
-        raise WriteRefused(
-            "Budget changes are off for this profile. Add max_daily_budget (highest daily budget per "
-            "campaign, in account currency) to the profile file to allow them."
-        )
+    """Change the daily budget of one campaign. Beyond the profile's limits it needs an extra confirmation."""
     if not re.fullmatch(r"\d+", str(campaign_id)):
         raise WriteRefused("campaign_id must be a number.")
     new = round(float(daily_amount), 2)
     if new <= 0:
         raise WriteRefused("daily_amount must be greater than 0. To stop spending, pause the campaign instead.")
-    if new > max_daily_budget:
-        raise WriteRefused(
-            f"{new:.2f} is above this profile's max_daily_budget of {max_daily_budget:.2f}. "
-            "Raise the limit in the profile file if this is intended."
-        )
 
     rows, _ = ads.search(
         cid,
@@ -726,12 +800,15 @@ def plan_campaign_budget(
     plan = Plan("CampaignBudgetService", "mutate_campaign_budgets")
     if old == new:
         return plan
+    if max_daily_budget is not None and new > max_daily_budget:
+        plan.critical.append(f"{new:.2f} {currency} per day is above this profile's max_daily_budget of "
+                             f"{max_daily_budget:.2f}.")
     if old > 0:
         change = (new - old) / old * 100
         if abs(change) > max_change_percent:
-            raise WriteRefused(
-                f"From {old:.2f} to {new:.2f} {currency} is a change of {change:+.0f}%. This profile allows at most "
-                f"{max_change_percent:.0f}% per step (max_budget_change_percent). Change it in smaller steps."
+            plan.critical.append(
+                f"From {old:.2f} to {new:.2f} {currency} is a change of {change:+.0f}%, more than the "
+                f"{max_change_percent:.0f}% per step in this profile (max_budget_change_percent)."
             )
 
     client = ads.client(login)

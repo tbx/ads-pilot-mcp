@@ -1,0 +1,11 @@
+{
+  "name": "ads-pilot-cloudflare",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "deploy": "node deploy.mjs"
+  },
+  "dependencies": { "@cloudflare/containers": "0.3.7" },
+  "devDependencies": { "wrangler": "4.177.0" }
+}
