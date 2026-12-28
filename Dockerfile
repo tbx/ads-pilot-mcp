@@ -1,4 +1,4 @@
-# ads-pilot as a server. Used by deploy/cloudflare and deploy/vps, settings: docs/server.md
+# ads-pilot as a server. Used by deploy/vps, settings: docs/server.md
 FROM python:3.12-slim AS build
 RUN pip install --no-cache-dir uv==0.13.9
 WORKDIR /app

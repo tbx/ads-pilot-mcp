@@ -1,0 +1,24 @@
+{
+  "name": "ads-pilot-worker",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "check": "tsc",
+    "test": "node --test \"test/*.test.ts\"",
+    "dev": "wrangler dev --var JURISDICTION:",
+    "deploy": "node deploy.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@types/node": "^22.20.8",
+    "esbuild": "^0.28.2",
+    "miniflare": "^5.20261217.1",
+    "typescript": "^7.1.2",
+    "wrangler": "^4.177.0",
+    "yaml": "^2.9.1"
+  }
+}

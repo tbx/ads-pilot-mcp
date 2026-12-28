@@ -4,7 +4,7 @@
 
 Two places, same behaviour:
 - SqliteBackend: one database file (own server with a disk, e.g. a VPS).
-- HttpBackend: the database of the Cloudflare Durable Object that runs this container (deploy/cloudflare).
+- HttpBackend: a database behind an HTTP address. Not used by deploy/vps.
 
 Every value is encrypted before it leaves this process, so neither the file nor the
 database shows Google tokens or account data without the server's secret.

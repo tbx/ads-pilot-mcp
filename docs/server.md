@@ -9,16 +9,18 @@ The local version runs on your Mac. As a server, ads-pilot has an HTTPS address 
 | Unlocked accounts, change log | files on the Mac | encrypted database, change log with the person's email address |
 | What is possible in an account | what your Google login may do, after unlocking it | the same |
 
+The server is its own program in TypeScript ([worker/](../worker)), the local version is in Python. Both do the same: every tool call of the Python tests is replayed against the server's code.
+
 ## Cloudflare or your own server
 
 | | Cloudflare (recommended) | VPS, e.g. Strato |
 |---|---|---|
+| Runs | the TypeScript version, no container | the Python version in Docker |
 | HTTPS certificate | automatic, included | automatic with Caddy (in the setup below) |
 | Maintenance | none, you only deploy updates | you keep the operating system up to date |
-| Cost | Workers Paid plan, $5 per month plus usage beyond the included amount | see provider |
+| Cost | free plan: 100,000 requests a day, 10 ms computing time per request. If that is ever not enough: $5 per month, nothing to rebuild | see provider |
+| Several [customers](#customers-on-your-server) | yes | no |
 | Simple web hosting instead | | does not work: ads-pilot must run permanently, that needs a VPS with root access and Docker |
-
-The Cloudflare server sleeps after 20 minutes without use. The first request afterwards takes a few seconds.
 
 ---
 
@@ -26,12 +28,12 @@ The Cloudflare server sleeps after 20 minutes without use. The first request aft
 
 ### Step 1: Cloudflare account
 
-1. Sign up at <https://dash.cloudflare.com> and choose the **Workers Paid** plan (**Compute** > **Workers & Pages** > **Plans**). Containers need it.
-2. Open **Workers & Pages** once. Cloudflare then creates your `workers.dev` address, e.g. `yourname.workers.dev`. Your server becomes `https://ads-pilot.yourname.workers.dev`.
+1. Sign up at <https://dash.cloudflare.com>. The free plan is enough.
+2. Open **Compute** > **Workers & Pages** once. Cloudflare then creates your `workers.dev` address, e.g. `yourname.workers.dev`. Your server becomes `https://ads-pilot.yourname.workers.dev`.
 3. Note the **Account ID** on the same page.
-4. Create an API token: profile icon > **API Tokens** > **Create Token** > template **Edit Cloudflare Workers**. Add the permission **Account > Containers > Edit** (shown as "Containers Write" in some places). Restrict it to this one account.
+4. Create an API token: profile icon > **API Tokens** > **Create Token** > template **Edit Cloudflare Workers**. For an own domain, add the permission **Account > Cloudflare Pages > Edit**. Restrict the token to this one account.
 
-Own domain instead of `workers.dev`? Its DNS must be managed by Cloudflare. Everything else is automatic (step 3, `PUBLIC_DOMAIN`).
+**Own subdomain** instead of `workers.dev`, e.g. `ads.example.com`? Your domain can stay where it is (Strato, IONOS, ...). Set `PUBLIC_DOMAIN` in step 3. At the end, the deployment shows one CNAME record. Enter it for the subdomain at your provider; the certificate follows by itself. Enter the record only after that first deployment, otherwise Cloudflare answers with error 522. Decide before step 2, because the address is part of the Google login.
 
 ### Step 2: Google login for the server
 
@@ -55,9 +57,9 @@ In your copy of this repository: **Settings** > **Environments** > **New environ
 | Secret | `ALLOWED_USERS` | who may sign in, e.g. `me@example.com, colleague@example.com` |
 | Secret (optional) | `SETTINGS` | options as in [profiles/example.yaml](../profiles/example.yaml) without `auth`, e.g. `max_daily_budget: 100` |
 | Secret (optional) | `ADMIN_TOKEN` | turns on [customers](#customers-on-your-server) |
-| Variable (optional) | `PUBLIC_DOMAIN` | own domain, e.g. `ads.example.com` |
+| Variable (optional) | `PUBLIC_DOMAIN` | own subdomain, e.g. `ads.example.com` |
 
-**Actions** > **Server** > **Run workflow**. It builds and deploys the server. Run it again to install an update or after changing a value. Unlocked accounts, change log and sign-ins stay.
+**Actions** > **Server** > **Run workflow**. It tests and deploys the server. Run it again to install an update or after changing a value. Unlocked accounts, change log and sign-ins stay.
 
 ### Step 4: Add it to Claude
 
@@ -84,10 +86,10 @@ Update: `git pull && docker compose up -d --build`. Back up the volume `data` an
 
 ## Security
 
-- **Only listed people get in.** The email address must be confirmed by Google and be on the list. This is checked on every request, so removing someone works as soon as the server has restarted (on Cloudflare: after running the workflow).
+- **Only listed people get in.** The email address must be confirmed by Google and be on the list. This is checked on every request, so removing someone works as soon as the workflow has run (VPS: after a restart).
 - **Everyone acts as themselves.** Each call to Google Ads uses the token of the person who is signed in. Unlocked accounts and confirmation codes also count per person.
 - **The change log is shared.** `recent_changes` shows all changes made through this server to everyone on the list. So put only people of one team on the list, not people from different companies. Those get [their own server](#customers-on-your-server).
-- **Encrypted storage.** Google tokens, unlocked accounts and change log are encrypted before they are stored. On Cloudflare the key is created at the first deployment and stored as a secret nobody can read again.
+- **Encrypted storage.** Google tokens, unlocked accounts and change log are encrypted before they are stored. On Cloudflare the key is created at the first deployment and stored as a secret nobody can read again, and the database stays in the EU.
 - **Sign-ins only go to Claude:** claude.ai, claude.com and Claude Code on your own computer.
 - **Stop access at once:** remove the app at <https://myaccount.google.com/connections>.
 
@@ -95,7 +97,7 @@ Update: `git pull && docker compose up -d --build`. Back up the volume `data` an
 
 Working in your clients' accounts yourself, with your own Google access, needs nothing from this section.
 
-If clients should use ads-pilot in their own Claude, each one gets a separate server at `https://<your server>/c/<name>/mcp` (Cloudflare only). Separate means: own container, own database, own keys, and the client's **own Google Cloud project**. You maintain the server, the client signs in with Google.
+If clients should use ads-pilot in their own Claude, each one gets a separate server at `https://<your server>/c/<name>/mcp` (Cloudflare only). Separate means: own database, own keys, and the client's **own Google Cloud project**. You maintain the server, the client signs in with Google.
 
 > **Before the first paying client, ask Google.** Google's [developer policies](https://support.google.com/adspolicy/answer/6169371) do not allow hosted services, MCP servers included, that only pass on Google Ads access, and they expect clients to use their own Google Cloud project. ads-pilot meets the second point. Whether it counts as more than "passing on" is Google's decision; the policy page describes how to request a review.
 
@@ -109,4 +111,15 @@ If clients should use ads-pilot in their own Claude, each one gets a separate se
 
 What you as the operator can see: names, status and email addresses on `/admin`. Google logins and change logs are encrypted and not shown anywhere. Technically you run the server and hold its keys, so you need a data processing agreement with each client and a privacy policy.
 
-Up to 10 servers run at the same time (`max_instances` in `deploy/cloudflare/wrangler.jsonc`). Sleeping ones do not count.
+Only customers and no server of your own? Leave out `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `ALLOWED_USERS`.
+
+## Working on the server's code
+
+```bash
+cd worker
+npm ci
+npm run check    # types
+npm test         # replays the Python tests, then runs the whole server in Cloudflare's runtime with a fake Google
+```
+
+After changing a tool in Python: `PYTHONPATH=worker/test uv run pytest -q -p record --ignore tests/test_web.py` records its behavior again. `npm test` then shows what the TypeScript version has to follow.
