@@ -8,7 +8,7 @@
 - Languages: CampaignCriterion of type LANGUAGE.
 - Networks: campaign.network_settings, only for Search campaigns.
 
-Same rules as every write: dry run first, confirm token, allowlist, change log.
+Same rules as every write: dry run first, confirm token, unlocked accounts only, change log.
 Removing a location or language is allowed: it is a targeting change, nothing is deleted from the account.
 """
 
