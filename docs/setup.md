@@ -9,7 +9,7 @@ You need: a Mac, the Google account that has access to your Google Ads accounts,
 | [1](#step-1-create-a-google-cloud-project) | Create a Google Cloud project | once |
 | [2](#step-2-create-a-login-for-ads-pilot) | Create a login for ads-pilot | once |
 | [3](#step-3-create-a-profile-and-sign-in) | Create a profile and sign in | per profile |
-| [4](#step-4-fill-in-the-accounts) | Fill in the accounts | per profile |
+| [4](#step-4-fill-in-the-default-account) | Fill in the default account | per profile |
 | [5](#step-5-test) | Test | per profile |
 | [6](#step-6-connect-to-claude-desktop) | Connect to Claude Desktop | per profile |
 
@@ -64,7 +64,7 @@ https://www.googleapis.com/auth/adwords
 
 and click **Add to table**. Then **Update**, scroll down and click **Save**.
 
-Google describes this scope as "See, edit, create, and delete your Google Ads accounts". That is Google's standard text and there is no narrower one. ads-pilot itself never deletes and only changes the accounts you allow in step 4.
+Google describes this scope as "See, edit, create, and delete your Google Ads accounts". That is Google's standard text and there is no narrower one. ads-pilot itself never deletes and only changes the accounts you unlock in the chat.
 
 **c) Test user and publishing.** Left menu **Audience**:
 1. Under "Test users" click **+ Add users**, enter the email of your Google account, click **Save**. Required while the app is in "Testing".
@@ -106,53 +106,55 @@ It uses the newest `client_secret_*.json` from your Downloads folder. (Stored it
 A browser window opens:
 1. Choose the Google account that has access to your Google Ads accounts.
 2. "Google hasn't verified this app" names you as the developer. That is normal for your own app: click **Go to ads-pilot (unsafe)** in the red box (on some screens first **Advanced**).
-3. Google lists broad rights (budgets, billing, deleting). That is the only Google Ads permission Google offers. ads-pilot itself never deletes, never touches billing, changes budgets only within the limits in your profile, and it can never do more than your Google account. Click **Continue**.
+3. Google lists broad rights (budgets, billing, deleting). That is the only Google Ads permission Google offers. ads-pilot itself never deletes, never touches billing, asks a second time before big budget steps, and it can never do more than your Google account. Click **Continue**.
 
 The Terminal shows "Signed in". The program has written `client_id`, `client_secret` and `refresh_token` into `profiles/acme.yaml`. You do not need to copy anything.
 
 - **Never show or send the `refresh_token`.** It is the key to your Google Ads accounts.
 - Keep the JSON file, but move it out of Downloads to a safe place (password manager or e.g. `~/Documents/ads-pilot/`). **Not** into the ads-pilot-mcp folder. You need it again only to sign in anew or for another profile.
-- Extra safety: sign in with a Google account that has "Standard" instead of "Admin" access in Google Ads.
+- Your access level in Google Ads also applies in ads-pilot: a login with "Read only" can only read. "Standard" is enough for everything ads-pilot does in campaigns.
 
 ---
 
-## Step 4: Fill in the accounts
+## Step 4: Fill in the default account
 
 Open `profiles/acme.yaml` in a text editor (e.g. TextEdit). Account IDs are shown at the top of the Google Ads screen, next to the account name (format `123-456-7890`).
 
 | Line | What to enter |
 |---|---|
 | `default_customer_id` | The account Claude works in when you do not name another one |
-| `accounts` | One line per account Claude may change, with its access level (see below). Claude reads every account your login sees, but changes only these. |
 | `login_customer_id` | Only if you reach the account through a manager account (MCC): the manager account's ID. Otherwise leave `""`. |
-| `max_daily_budget` | The highest daily budget Claude may set for a campaign, in the account currency. Remove the line to switch budget changes off. |
-| `max_budget_change_percent` | The largest budget change per step, in percent (default 50). |
+
+That is all you need. Everything else is optional:
+
+| Line | What it does |
+|---|---|
+| `accounts` | Holds single accounts back (see below). |
+| `max_daily_budget` | Daily budgets above this need a second confirmation, in the account currency. |
+| `max_budget_change_percent` | Budget changes larger than this need a second confirmation, in percent (default 50). |
 | `max_negative_keywords_per_call` | The most negative keywords Claude may add or remove in one call (default 50). |
 | `allow_campaign_status_change` | `false` stops Claude from pausing or enabling whole campaigns (default `true`). |
 | `allow_location_changes` | `false` stops Claude from changing location targeting (default `true`). |
-| `max_target_change_percent` | The largest change of a target CPA or ROAS per step, in percent (default 30). |
-| `max_target_cpa` | The highest target CPA Claude may set. Empty = only the percent limit. |
-| `max_cpc` | The highest max CPC for manual bids, and the required cap for Maximize clicks. Empty = no cap (Claude then warns above double the current bid). |
+| `max_target_change_percent` | Larger changes of a target CPA or ROAS need a second confirmation, in percent (default 30). |
+| `max_target_cpa` | A target CPA above this needs a second confirmation. |
+| `max_cpc` | Bids above this, or Maximize clicks without a cap, need a second confirmation. Empty = above double the current bid. |
 | `allowed_bidding_strategies` | Optional list, e.g. `[MAXIMIZE_CONVERSIONS, TARGET_SPEND]`: the only strategies Claude may switch to. Empty = all supported. |
-| `conversion_remove_lookback_days` | Conversion actions are removed only if they had no conversions in this many days (default 90). |
+| `conversion_remove_lookback_days` | Before removing a conversion action, Claude warns if it had conversions in this many days (default 90). |
 | `max_conversion_actions_per_call` | The most conversion actions per call (default 50). |
 
-**Access levels.** Modelled on the levels in Google Ads (Admin, Standard, Read only):
+**Which accounts may Claude change?** You decide that in the chat, not in this file. Claude can read every account your login sees. Before the first change in an account, it asks you whether to unlock exactly this one. Your yes is remembered in `profiles/acme.access.json`. To take it back, say *"Lock account 123-456-7890"*. A manager account cannot be unlocked and never opens its clients: with ten clients, you unlock each one you want to work in.
 
-| Level | What Claude may do |
-|---|---|
-| `read_only` | Read and report only. Every account that is not listed has this level. |
-| `standard` | The daily work: pause and enable, keywords, negative keywords, ad and asset texts, bids and targets, budgets, locations and languages. |
-| `full` | Everything in `standard`, plus switching bid strategies, portfolio bid strategies and changing or removing conversion actions. |
+**What may Claude do there?** Whatever Google allows your login. ads-pilot has no levels of its own to maintain: Google checks every dry run and rejects what your access level in Google Ads does not cover.
+
+**Hold an account back (optional).** To rule out changes in an account no matter what is said in the chat, add it here:
 
 ```yaml
 accounts:
-  "123-456-7890": full        # my own account
-  "234-567-8901": standard    # client A, daily care
-  "345-678-9012": read_only   # client B, reports only
+  "345-678-9012": read_only   # client B: reports only, cannot be unlocked in the chat
+  "234-567-8901": standard    # client A: no bid strategies, portfolios or conversion actions
 ```
 
-Claude cannot change these levels. To change one, edit the file and restart Claude Desktop (Cmd+Q). The limits below apply at every level. Older profiles with `allowed_customer_ids` keep working: those accounts count as `full`.
+Only you can change these lines. Restart Claude Desktop (Cmd+Q) afterwards. Profiles from version 1.0 keep working: accounts listed as `standard` or `full`, or under `allowed_customer_ids`, count as unlocked. To lift an old `standard` limit, remove the line and unlock the account in the chat.
 
 **Manager account or not?** In Google Ads, click the account name at the top right. If you first see a manager account with the client accounts below it, you use an MCC. Not sure? Leave it empty; the test in step 5 lists every account your login can see.
 

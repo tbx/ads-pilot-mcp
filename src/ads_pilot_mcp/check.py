@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import sys
 
+from .access import Access
 from .ads import Ads, AdsError
 from .config import ConfigError, format_customer_id, load_profile
 from .writes import WriteRefused, plan_set_status
@@ -21,14 +22,15 @@ from .writes import WriteRefused, plan_set_status
 def main() -> None:
     try:
         profile = load_profile()
+        access = Access(profile)
+        accounts = {c: a for c, a in access.known_accounts().items() if a in ("standard", "full")}
     except ConfigError as e:
         sys.exit(f"ERROR profile: {e}")
 
     print(f"Profile:           {profile.name}")
     print(f"Default account:   {format_customer_id(profile.default_customer_id) if profile.default_customer_id else '-'}")
     print(f"Manager (login):   {format_customer_id(profile.login_customer_id) if profile.login_customer_id else '-'}")
-    levels = profile.writable_accounts()
-    print(f"May change:        {', '.join(f'{c} ({lv})' for c, lv in levels.items()) or '- (all accounts read_only)'}")
+    print(f"May change:        {', '.join(f'{c} ({a})' for c, a in accounts.items()) or '- (no account unlocked yet)'}")
 
     ads = Ads(profile)
     try:
@@ -51,10 +53,10 @@ def main() -> None:
         except AdsError as e:
             sys.exit(f"ERROR read access to {format_customer_id(cid)}: {e}")
 
-        if profile.is_write_allowed(cid):
+        if access.is_write_allowed(cid):
             check_write_access(ads, cid, profile.login_customer_id)
         else:
-            print(f"SKIP write check:  {format_customer_id(cid)} is read_only in this profile")
+            print(f"SKIP write check:  {format_customer_id(cid)} is not unlocked. Unlock it in the chat when you want to change something")
 
     print("All good. Nothing was changed.")
 

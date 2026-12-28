@@ -44,6 +44,9 @@ HINTS = (
     ("TOO_LONG", "The text is too long."),
     ("TOO_MANY", "A Google limit on the number of items is reached."),
     ("REMOVED", "The object or its parent is removed."),
+    ("SUSPENDED_ACCOUNT", "Google has suspended this account."),
+    ("ACTION_NOT_PERMITTED", "Your Google login may not do this in this account, e.g. because it only has read access. "
+                             "An admin of the account can change that in Google Ads (Admin > Access and security)."),
     ("PERMISSION", "The signed-in Google account lacks the rights for this."),
     ("NOT_FOUND", "The object does not exist (any more)."),
 )
@@ -153,6 +156,17 @@ class Ads:
             rows, _ = self.search(customer_id, "SELECT customer.currency_code FROM customer LIMIT 1",
                                   login_customer_id=login_customer_id, max_rows=1)
             cache[customer_id] = rows[0]["customer.currency_code"] if rows else ""
+        return cache[customer_id]
+
+    def account_info(self, customer_id: str, login_customer_id: str | None = None) -> dict[str, Any]:
+        """Name, manager flag and status of an account (cached)."""
+        cache = self.__dict__.setdefault("_account_info", {})
+        if customer_id not in cache:
+            rows, _ = self.search(customer_id, "SELECT customer.descriptive_name, customer.manager, customer.status "
+                                  "FROM customer LIMIT 1", login_customer_id=login_customer_id, max_rows=1)
+            row = rows[0] if rows else {}
+            cache[customer_id] = {"name": row.get("customer.descriptive_name") or "",
+                                  "manager": row.get("customer.manager"), "status": row.get("customer.status")}
         return cache[customer_id]
 
     def suggest_geo_targets(self, names: list[str], country_code: str | None = None,

@@ -10,17 +10,23 @@ login_customer_id: ""                # manager account (MCC) ID, or "" if none
 
 default_customer_id: "123-456-7890"  # account used when none is named
 
-accounts:                            # access level per account, all others are read only:
-  "123-456-7890": standard           #   read_only, standard (daily work) or full (also bid strategies, portfolios, conversions)
+# Accounts are unlocked in the chat, one by one. What Claude may do there is what Google allows your login.
+# Optional: hold single accounts back. The chat cannot lift this.
+# accounts:
+#   "345-678-9012": read_only        # reports only
+#   "234-567-8901": standard         # no bid strategies, portfolios or conversion actions
 
-max_daily_budget: 100                # highest daily budget per campaign, in account currency
-max_budget_change_percent: 50        # largest budget change per step, in percent
+# Going beyond these limits is possible, but Claude warns and asks a second time:
+max_daily_budget: 100                # daily budget per campaign, in account currency
+max_budget_change_percent: 50        # budget change per step, in percent
+max_target_change_percent: 30        # change of target CPA or ROAS per step, in percent
+max_target_cpa:                      # target CPA, empty = only the percent limit
+max_cpc:                             # max CPC for manual bids and Maximize clicks, empty = double the current bid
+conversion_remove_lookback_days: 90  # removing conversion actions that had conversions in this many days
+
+# Fixed limits:
 max_negative_keywords_per_call: 50   # most negative keywords per call
 allow_campaign_status_change: true  # false = Claude may not pause or enable whole campaigns
 allow_location_changes: true        # false = Claude may not change location targeting
-max_target_change_percent: 30       # largest change of target CPA or ROAS per step, in percent
-max_target_cpa:                      # highest target CPA, empty = only the percent limit
-max_cpc:                             # highest max CPC for manual bids and Maximize clicks, empty = no cap
 allowed_bidding_strategies:          # e.g. [MAXIMIZE_CONVERSIONS, TARGET_SPEND], empty = all supported
-conversion_remove_lookback_days: 90  # remove conversion actions only without conversions in this many days
 max_conversion_actions_per_call: 50  # most conversion actions per call

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Portfolio bid strategies: one strategy shared by several campaigns, each keeping its own budget.
 
-list_bidding_strategies reads them. manage_portfolio_bidding_strategy (access level full) can:
+list_bidding_strategies reads them. manage_portfolio_bidding_strategy can:
   create    a portfolio and assign campaigns to it, in one atomic request
   assign    campaigns to an existing portfolio
   unassign  campaigns back to a standard strategy (given as parameter)
@@ -240,7 +240,8 @@ def _warnings(ads: Ads, cid: str, login: str | None, rows: list[dict[str, Any]],
 
 
 def _values(kind: str, target_cpa: float | None, target_roas_percent: float | None, cpc_bid_ceiling: float | None,
-            profile: Profile) -> None:
+            profile: Profile) -> list[str]:
+    """Check the values. Returns a critical warning per profile limit they exceed."""
     if kind not in TYPES:
         raise WriteRefused(f"strategy must be one of: {', '.join(TYPES)}.")
     if profile.allowed_bidding_strategies is not None and kind not in profile.allowed_bidding_strategies:
@@ -258,13 +259,16 @@ def _values(kind: str, target_cpa: float | None, target_roas_percent: float | No
                         ("cpc_bid_ceiling", cpc_bid_ceiling)):
         if value is not None and value <= 0:
             raise WriteRefused(f"{name} must be greater than 0.")
+    critical = []
     if target_cpa is not None and profile.max_target_cpa is not None and target_cpa > profile.max_target_cpa:
-        raise WriteRefused(f"{target_cpa:.2f} is above this profile's max_target_cpa of {profile.max_target_cpa:.2f}.")
+        critical.append(f"{target_cpa:.2f} is above this profile's max_target_cpa of {profile.max_target_cpa:.2f}.")
     if profile.max_cpc is not None:
         if kind == "TARGET_SPEND" and cpc_bid_ceiling is None:
-            raise WriteRefused(f"This profile sets max_cpc ({profile.max_cpc:.2f}), so cpc_bid_ceiling is required.")
+            critical.append(f"No cpc_bid_ceiling, although this profile sets max_cpc ({profile.max_cpc:.2f}): Google may "
+                            "pay any price per click within the budget.")
         if cpc_bid_ceiling is not None and cpc_bid_ceiling > profile.max_cpc:
-            raise WriteRefused(f"cpc_bid_ceiling {cpc_bid_ceiling:.2f} is above this profile's max_cpc of {profile.max_cpc:.2f}.")
+            critical.append(f"cpc_bid_ceiling {cpc_bid_ceiling:.2f} is above this profile's max_cpc of {profile.max_cpc:.2f}.")
+    return critical
 
 
 def _set_values(message, kind: str, target_cpa: float | None, target_roas_percent: float | None,
@@ -322,7 +326,7 @@ def plan_portfolio(ads: Ads, cid: str, login: str | None, action: str, profile: 
         if not name or len(name) > 255:
             raise WriteRefused("create needs a name (max 255 characters).")
         kind = str(strategy_type or "").upper()
-        _values(kind, target_cpa, target_roas_percent, cpc_bid_ceiling, profile)
+        critical = _values(kind, target_cpa, target_roas_percent, cpc_bid_ceiling, profile)
         taken = [p for p in _portfolios(ads, cid, login, "WHERE bidding_strategy.status != 'REMOVED'")
                  if p["bidding_strategy.name"].strip().lower() == name.lower()]
         if taken:
@@ -330,7 +334,7 @@ def plan_portfolio(ads: Ads, cid: str, login: str | None, action: str, profile: 
                                "Use assign, or choose another name.")
         rows = _load_campaigns(ads, cid, login, campaign_ids)
         temp = f"customers/{cid}/biddingStrategies/-1"
-        plan = Plan("GoogleAdsService", "mutate")
+        plan = Plan("GoogleAdsService", "mutate", critical=critical)
         op = client.get_type("MutateOperation")
         bs = op.bidding_strategy_operation.create
         bs.resource_name = temp
@@ -385,10 +389,10 @@ def plan_portfolio(ads: Ads, cid: str, login: str | None, action: str, profile: 
         if profile.allowed_bidding_strategies is not None and kind not in profile.allowed_bidding_strategies:
             raise WriteRefused("This profile allows only these strategies: "
                                f"{', '.join(sorted(profile.allowed_bidding_strategies))} (allowed_bidding_strategies).")
-        strategy.check_values(kind, target_cpa, target_roas_percent, cpc_bid_ceiling, impression_share_location,
-                              impression_share_percent, profile)
+        critical = strategy.check_values(kind, target_cpa, target_roas_percent, cpc_bid_ceiling,
+                                         impression_share_location, impression_share_percent, profile)
         rows = _load_campaigns(ads, cid, login, campaign_ids)
-        plan = Plan("CampaignService", "mutate_campaigns", partial_failure=True)
+        plan = Plan("CampaignService", "mutate_campaigns", partial_failure=True, critical=critical)
         for r in rows:
             if not r.get("campaign.bidding_strategy"):
                 raise WriteRefused(f"Campaign '{r['campaign.name']}' does not use a portfolio. Use set_bidding_strategy.")
@@ -431,12 +435,12 @@ def plan_portfolio(ads: Ads, cid: str, login: str | None, action: str, profile: 
     new_cpa = target_cpa if target_cpa is not None else old.get("target_cpa")
     new_roas = target_roas_percent if target_roas_percent is not None else old.get("target_roas_percent")
     new_ceiling = cpc_bid_ceiling if cpc_bid_ceiling is not None else old.get("cpc_bid_ceiling")
-    _values(kind, target_cpa if kind in CPA_FIELD else None, target_roas_percent if kind in ROAS_FIELD else None,
-            cpc_bid_ceiling, profile)
+    critical = _values(kind, target_cpa if kind in CPA_FIELD else None,
+                       target_roas_percent if kind in ROAS_FIELD else None, cpc_bid_ceiling, profile)
     if target_cpa is not None and kind not in CPA_FIELD or target_roas_percent is not None and kind not in ROAS_FIELD:
         raise WriteRefused(f"{label} is {kind}; that target does not apply.")
     new = _state(old["portfolio"], old["portfolio_id"], kind, new_cpa, new_roas, new_ceiling)
-    plan = Plan("BiddingStrategyService", "mutate_bidding_strategies")
+    plan = Plan("BiddingStrategyService", "mutate_bidding_strategies", critical=critical)
     if new == old:
         return plan
     if not is_revert:
@@ -444,9 +448,9 @@ def plan_portfolio(ads: Ads, cid: str, login: str | None, action: str, profile: 
             if old.get(key) and new.get(key) and old[key] != new[key]:
                 change = (new[key] - old[key]) / old[key] * 100
                 if abs(change) > profile.max_target_change_percent:
-                    raise WriteRefused(f"From {old[key]:g} to {new[key]:g} is a change of {change:+.0f}%. This profile "
-                                       f"allows at most {profile.max_target_change_percent:.0f}% per step "
-                                       "(max_target_change_percent). Change it in smaller steps.")
+                    plan.critical.append(f"From {old[key]:g} to {new[key]:g} is a change of {change:+.0f}%, more than the "
+                                         f"{profile.max_target_change_percent:.0f}% per step in this profile "
+                                         "(max_target_change_percent).")
     op = client.get_type("BiddingStrategyOperation")
     op.update.resource_name = p["bidding_strategy.resource_name"]
     paths = _set_values(op.update, kind, new_cpa, new_roas, new_ceiling)

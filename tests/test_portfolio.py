@@ -47,6 +47,9 @@ class FakeAccount:
         self.goals = {1: [("SUBMIT_LEAD_FORM", "WEBSITE")], 2: [("SUBMIT_LEAD_FORM", "WEBSITE")]}
         self.shared_users = {}
 
+    def account_info(self, customer_id, login_customer_id=None):
+        return {"name": "Fjord Coffee", "manager": False, "status": "ENABLED"}
+
     def client(self, login_customer_id=None):
         return self._client
 
@@ -113,7 +116,7 @@ def call(srv, **args):
 
 def execute(srv, **args):
     token = call(srv, **args)["confirm_token"]
-    return call(srv, **args, confirm=True, confirm_token=token)
+    return call(srv, **args, confirm=True, confirm_token=token, confirm_critical=True)
 
 
 def logged(tmp_path):
@@ -123,8 +126,8 @@ def logged(tmp_path):
 CREATE = {"action": "create", "name": "Coffee together", "strategy": "MAXIMIZE_CONVERSIONS", "campaign_ids": ["1", "2"]}
 
 
-def test_needs_level_full(account, tmp_path):
-    with pytest.raises(ToolError, match="needs full"):
+def test_standard_limit_in_profile_blocks_portfolios(account, tmp_path):
+    with pytest.raises(ToolError, match="limited to standard"):
         call(server(account, tmp_path, level="standard"), **CREATE)
 
 
@@ -154,8 +157,10 @@ def test_refusals(account, tmp_path, args, message):
 
 
 def test_max_cpc_profile_limit(account, tmp_path):
-    with pytest.raises(ToolError, match="cpc_bid_ceiling is required"):
-        call(server(account, tmp_path, max_cpc=2.0), **{**CREATE, "strategy": "TARGET_SPEND"})
+    out = call(server(account, tmp_path, max_cpc=2.0), **{**CREATE, "strategy": "TARGET_SPEND"})
+    assert any("No cpc_bid_ceiling" in w for w in out["critical_warnings"])
+    out = call(server(account, tmp_path, max_cpc=2.0), **{**CREATE, "strategy": "TARGET_SPEND", "cpc_bid_ceiling": 3})
+    assert any("max_cpc of 2.00" in w for w in out["critical_warnings"])
 
 
 def test_aligned_portfolio_is_left_alone(account, tmp_path):
@@ -208,8 +213,8 @@ def test_assign_skips_members(account, tmp_path):
 def test_update_step_limit_and_revert(account, tmp_path):
     account.join(1, 2)
     srv = server(account, tmp_path)
-    with pytest.raises(ToolError, match="max_target_change_percent"):
-        call(srv, action="update", portfolio_id="900", target_cpa=30)
+    big = call(srv, action="update", portfolio_id="900", target_cpa=30)
+    assert any("max_target_change_percent" in w for w in big["critical_warnings"])
     out = execute(srv, action="update", portfolio_id="900", target_cpa=22)
     assert out["changes"][0]["new"]["target_cpa"] == 22.0
     assert any("'Coffee DE'" in w for w in out["warnings"])
@@ -224,7 +229,7 @@ def test_remove_only_when_unused(account, tmp_path):
         call(server(account, tmp_path), action="remove", portfolio_id="900")
     account.portfolio["bidding_strategy.non_removed_campaign_count"] = 0
     out = call(server(account, tmp_path), action="remove", portfolio_id="900")
-    assert any("final" in w for w in out["warnings"])
+    assert any("final" in w for w in out["warnings"]) and out["critical_warnings"]
 
 
 def test_list_bidding_strategies(account, tmp_path):

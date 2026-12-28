@@ -1,4 +1,4 @@
-"""Offline tests for access levels, set_bidding_strategy and the conversion action tools."""
+"""Offline tests for profile limits, set_bidding_strategy and the conversion action tools."""
 
 import asyncio
 import json
@@ -45,6 +45,9 @@ class FakeAccount:
             action(5, "Local actions", "GOOGLE_HOSTED", origin="GOOGLE_HOSTED", category="GET_DIRECTIONS")]}
         self.counts = {1: 80.0}
         self.bidding_on_goal = "MAXIMIZE_CONVERSIONS"
+
+    def account_info(self, customer_id, login_customer_id=None):
+        return {"name": "Fjord Coffee", "manager": False, "status": "ENABLED"}
 
     def client(self, login_customer_id=None):
         return self._client
@@ -109,22 +112,10 @@ def call(server, tool, **args):
 
 def execute(server, tool, **args):
     token = call(server, tool, **args)["confirm_token"]
-    return call(server, tool, **args, confirm=True, confirm_token=token)
+    return call(server, tool, **args, confirm=True, confirm_token=token, confirm_critical=True)
 
 
-# ---- access levels ---------------------------------------------------------------
-
-def test_profile_reads_levels(tmp_path, monkeypatch):
-    (tmp_path / "p.yaml").write_text('auth: {client_id: x}\nallowed_customer_ids: ["111-111-1111"]\n'
-                                     'accounts:\n  "123-456-7890": standard\n  "222-333-4444": read_only\n')
-    monkeypatch.setenv("ADS_PILOT_PROFILES_DIR", str(tmp_path))
-    profile = load_profile("p")
-    assert profile.level_for("123-456-7890") == "standard"
-    assert profile.level_for("111-111-1111") == "full"  # older profiles: allowlist means full
-    assert profile.level_for("222-333-4444") == "read_only"
-    assert profile.level_for("999-999-9999") == "read_only"
-    assert profile.writable_accounts() == {"111-111-1111": "full", "123-456-7890": "standard"}
-
+# ---- limits in the profile (unlocking accounts: test_access.py) --------------------
 
 def test_profile_rejects_unknown_level(tmp_path, monkeypatch):
     (tmp_path / "p.yaml").write_text('auth: {client_id: x}\naccounts:\n  "123-456-7890": admin\n')
@@ -133,31 +124,32 @@ def test_profile_rejects_unknown_level(tmp_path, monkeypatch):
         load_profile("p")
 
 
-def test_standard_account_cannot_use_full_tools(account, tmp_path):
+def test_standard_limit_blocks_strategies_and_conversions(account, tmp_path):
     server = make_server(account, tmp_path, level="standard")
-    with pytest.raises(ToolError, match="needs full"):
+    with pytest.raises(ToolError, match="limited to standard"):
         call(server, "set_bidding_strategy", campaign_id="555", strategy="MAXIMIZE_CONVERSIONS")
-    with pytest.raises(ToolError, match="needs full"):
+    with pytest.raises(ToolError, match="limited to standard"):
         call(server, "set_conversion_action_settings", conversion_action_id="1", default_value=50)
     assert account.mutations == []
 
 
-def test_unlisted_account_is_read_only(account, tmp_path):
-    with pytest.raises(ToolError, match="read_only"):
-        call(make_server(account, tmp_path), "set_bidding_strategy", campaign_id="555", strategy="MANUAL_CPC",
-             customer_id="999-999-9999")
+def test_strategy_change_always_needs_the_extra_confirmation(account, tmp_path):
+    server = make_server(account, tmp_path)
+    args = {"campaign_id": "555", "strategy": "MAXIMIZE_CONVERSIONS"}
+    dry = call(server, "set_bidding_strategy", **args)
+    assert "bid strategy" in dry["critical_warnings"][0]
+    with pytest.raises(ToolError, match="confirm_critical=true"):
+        call(server, "set_bidding_strategy", **args, confirm=True, confirm_token=dry["confirm_token"])
+    assert all(validate_only for validate_only, *_ in account.mutations)
 
 
-def test_show_profile_lists_levels(account, tmp_path):
-    out = call(make_server(account, tmp_path), "show_profile")
-    assert out["account_levels"] == {"123-456-7890": "full", "222-333-4444": "standard"}
-
-
-def test_revert_needs_level_of_original_tool(account, tmp_path):
+def test_revert_follows_the_rules_of_the_original_tool(account, tmp_path):
     execute(make_server(account, tmp_path), "set_bidding_strategy", campaign_id="555", strategy="MAXIMIZE_CONVERSIONS")
     change_id = json.loads((tmp_path / "changes.jsonl").read_text().splitlines()[-1])["change_id"]
-    with pytest.raises(ToolError, match="needs full"):
+    with pytest.raises(ToolError, match="limited to standard"):
         call(make_server(account, tmp_path, level="standard"), "revert_change", change_id=change_id)
+    account.campaign.update(type="MAXIMIZE_CONVERSIONS", ceiling=None)
+    assert call(make_server(account, tmp_path), "revert_change", change_id=change_id)["critical_warnings"]
 
 
 # ---- set_bidding_strategy ---------------------------------------------------------
@@ -183,11 +175,11 @@ def test_maximize_clicks_without_ceiling(account, tmp_path):
     account.campaign.update(type="MAXIMIZE_CONVERSIONS", ceiling=None)
     out = call(make_server(account, tmp_path), "set_bidding_strategy", campaign_id="555", strategy="TARGET_SPEND")
     assert any("any price per click" in w for w in out["warnings"])
-    with pytest.raises(ToolError, match="cpc_bid_ceiling is required"):
-        call(make_server(account, tmp_path, max_cpc=2.0), "set_bidding_strategy", campaign_id="555", strategy="TARGET_SPEND")
-    with pytest.raises(ToolError, match="above this profile's max_cpc"):
-        call(make_server(account, tmp_path, max_cpc=2.0), "set_bidding_strategy", campaign_id="555",
-             strategy="TARGET_SPEND", cpc_bid_ceiling=3.0)
+    server = make_server(account, tmp_path, max_cpc=2.0)
+    out = call(server, "set_bidding_strategy", campaign_id="555", strategy="TARGET_SPEND")
+    assert any("No cpc_bid_ceiling" in w for w in out["critical_warnings"])
+    out = call(server, "set_bidding_strategy", campaign_id="555", strategy="TARGET_SPEND", cpc_bid_ceiling=3.0)
+    assert any("above this profile's max_cpc" in w for w in out["critical_warnings"])
 
 
 @pytest.mark.parametrize("setup,args,message", [
@@ -239,7 +231,6 @@ def test_list_conversion_actions(account, tmp_path):
     (["1"], "HIDDEN", "does not allow hiding"),
     (["4"], "REMOVED", "Universal Analytics"),
     (["5"], "ENABLED", "Google-owned"),
-    (["1"], "REMOVED", "had conversions"),
 ])
 def test_conversion_status_refusals(account, tmp_path, ids, status, message):
     with pytest.raises(ToolError, match=message):
@@ -250,33 +241,40 @@ def test_conversion_status_refusals(account, tmp_path, ids, status, message):
 def test_remove_without_data_is_final_and_not_revertible(account, tmp_path):
     server = make_server(account, tmp_path)
     out = call(server, "set_conversion_action_status", conversion_action_ids=["3"], status="REMOVED")
-    assert any("final" in w for w in out["warnings"])
+    assert any("final" in w for w in out["critical_warnings"])
     done = execute(server, "set_conversion_action_status", conversion_action_ids=["3"], status="REMOVED")
     with pytest.raises(ToolError, match="final"):
         call(server, "revert_change", change_id=done["changes"][0]["change_id"])
 
 
-def test_goal_loss_blocks_smart_bidding(account, tmp_path):
+def test_goal_loss_is_a_critical_warning_for_smart_bidding(account, tmp_path):
     account.counts = {}
     server = make_server(account, tmp_path)
-    # Removing one of two primary lead actions is fine.
-    assert call(server, "set_conversion_action_status", conversion_action_ids=["2"], status="REMOVED")["mode"] == "dry_run"
+
+    def goal_warnings(ids, key):
+        out = call(server, "set_conversion_action_status", conversion_action_ids=ids, status="REMOVED")
+        return [w for w in out[key] if "no enabled primary conversion action left" in w]
+
+    # Removing one of two primary lead actions leaves the goal intact.
+    assert not goal_warnings(["2"], "critical_warnings") and not goal_warnings(["2"], "warnings")
     # Removing both leaves the goal empty while a smart bidding campaign bids on it.
-    with pytest.raises(ToolError, match="Coffee PMax"):
-        call(server, "set_conversion_action_status", conversion_action_ids=["1", "2"], status="REMOVED")
-    out = call(server, "set_conversion_action_status", conversion_action_ids=["1", "2"], status="REMOVED",
-               allow_goal_loss=True)
-    assert any("no enabled primary conversion action left" in w for w in out["warnings"])
-    # Without smart bidding it is a warning only.
+    assert "Coffee PMax" in goal_warnings(["1", "2"], "critical_warnings")[0]
+    # Without smart bidding it is a normal warning.
     account.bidding_on_goal = "TARGET_SPEND"
-    assert call(server, "set_conversion_action_status", conversion_action_ids=["1", "2"], status="REMOVED")["warnings"]
+    assert goal_warnings(["1", "2"], "warnings") and not goal_warnings(["1", "2"], "critical_warnings")
 
 
-def test_settings_secondary_blocked_for_last_primary(account, tmp_path):
+def test_settings_secondary_warns_for_last_primary(account, tmp_path):
     del account.actions[2]
-    with pytest.raises(ToolError, match="Blocked"):
-        call(make_server(account, tmp_path), "set_conversion_action_settings", conversion_action_id="1",
-             primary_for_goal=False)
+    out = call(make_server(account, tmp_path), "set_conversion_action_settings", conversion_action_id="1",
+               primary_for_goal=False)
+    assert any("Coffee PMax" in w for w in out["critical_warnings"])
+
+
+def test_removing_an_action_with_conversions_is_a_critical_warning(account, tmp_path):
+    out = call(make_server(account, tmp_path), "set_conversion_action_status", conversion_action_ids=["1"], status="REMOVED")
+    text = " ".join(out["critical_warnings"])
+    assert "'Lead form' (80)" in text and "final" in text
 
 
 def test_ga4_counting_type_is_refused(account, tmp_path):

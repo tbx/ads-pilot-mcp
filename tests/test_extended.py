@@ -29,6 +29,9 @@ class FakeAccount:
         self.status = "ENABLED"
         self.budget = 40_000_000
 
+    def account_info(self, customer_id, login_customer_id=None):
+        return {"name": "Fjord Coffee", "manager": False, "status": "ENABLED"}
+
     def client(self, login_customer_id=None):
         return self._client
 
@@ -149,7 +152,7 @@ def test_wrong_token_and_other_account_refused(server, account, tool, args):
     call(server, tool, **args)
     with pytest.raises(ToolError, match="confirm_token"):
         call(server, tool, **args, confirm=True, confirm_token="1.bad")
-    with pytest.raises(ToolError, match="read_only"):
+    with pytest.raises(ToolError, match="is locked"):
         call(server, tool, **args, customer_id="111-222-3333")
     assert all(v for v, *_ in account.mutations)
 
@@ -195,8 +198,7 @@ def test_search_themes_skip_and_remove(server):
 
 def test_bidding_target_limits(server, account):
     assert call(server, "set_bidding_target", campaign_id="555", target_cpa=24)["changes"][0]["old"] == "20.00 EUR"
-    with pytest.raises(ToolError, match="at most 30%"):
-        call(server, "set_bidding_target", campaign_id="555", target_cpa=30)
+    assert "+50%" in call(server, "set_bidding_target", campaign_id="555", target_cpa=30)["critical_warnings"][0]
     account.strategy["portfolio"] = "customers/1/biddingStrategies/9"
     with pytest.raises(ToolError, match="portfolio"):
         call(server, "set_bidding_target", campaign_id="555", target_cpa=22)
@@ -211,13 +213,14 @@ def test_bidding_target_never_switches_strategy(server, account):
 
 
 def test_max_target_cpa_from_profile(account, tmp_path):
-    with pytest.raises(ToolError, match="max_target_cpa"):
-        call(make_server(account, tmp_path, max_target_cpa=21), "set_bidding_target", campaign_id="555", target_cpa=22)
+    out = call(make_server(account, tmp_path, max_target_cpa=21), "set_bidding_target", campaign_id="555", target_cpa=22)
+    assert "max_target_cpa of 21.00" in out["critical_warnings"][0]
 
 
 def test_keyword_bid_needs_manual_cpc_and_respects_cap(server, account, tmp_path):
-    with pytest.raises(ToolError, match="max_cpc of 1.00"):
-        call(make_server(account, tmp_path, max_cpc=1.0), "set_keyword_bid", object_type="keyword", ids=["111~222"], max_cpc=1.5)
+    out = call(make_server(account, tmp_path, max_cpc=1.0), "set_keyword_bid", object_type="keyword", ids=["111~222"],
+               max_cpc=1.5)
+    assert "max_cpc of 1.00" in out["critical_warnings"][0]
     account.bid_type = "TARGET_SPEND"
     with pytest.raises(ToolError, match="manual CPC"):
         call(server, "set_keyword_bid", object_type="keyword", ids=["111~222"], max_cpc=1.2)
