@@ -138,13 +138,9 @@ Claude Code: `claude mcp add ads-pilot-acme -e ADS_PILOT_PROFILE=acme -- uv --di
 
 With an HTTPS address, for claude.ai, the mobile app and colleagues: [docs/server.md](docs/server.md) (Cloudflare, free plan is enough, or a VPS with Docker).
 
-## Landing page
+## Website
 
-`site/` is the page at https://tbx.github.io/ads-pilot-mcp/, published by `.github/workflows/pages.yml` on every push that touches `site/`. After changing the hero headline, render the share image again:
-
-```bash
-uv run python scripts/og/render.py
-```
+The website is https://leingruber.com/ads-pilot/. The old address https://tbx.github.io/ads-pilot-mcp/ redirects there: `site/index.html`, published by `.github/workflows/pages.yml`.
 
 ## Logs
 
