@@ -71,7 +71,7 @@ Die Leitplanken gelten in jeder Version und in jeder Betriebsart.
 
 ## Was es bewusst nicht ist
 
-- **Kein gehosteter Dienst.** Jeder Nutzer verwendet sein eigenes Google-Cloud-Projekt und betreibt ads-pilot auf dem eigenen Mac oder Server.
+- **Kein geteilter Google-Zugang.** Alle nutzen ihr eigenes Google-Cloud-Projekt, auf dem eigenen Mac, auf dem eigenen Server oder auf einem Server, den jemand für sie betreut.
 - **Kein Alleskönner für alle Werbeplattformen.** Es geht nur um Google Ads, das aber gründlich.
 - **Kein Autopilot.** Claude schlägt vor und setzt um, der Mensch gibt frei.
 

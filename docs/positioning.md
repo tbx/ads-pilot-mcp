@@ -71,7 +71,7 @@ The guardrails apply in every version and on every setup.
 
 ## What it deliberately is not
 
-- **Not a hosted service.** Every user brings their own Google Cloud project and runs ads-pilot on their own Mac or server.
+- **Not shared Google access.** Everyone uses their own Google Cloud project, on their own Mac, on their own server, or on a server someone manages for them.
 - **Not an all-in-one tool for every ad platform.** Google Ads only, done thoroughly.
 - **Not an autopilot.** Claude proposes and executes, a human approves.
 

@@ -268,7 +268,10 @@ def main() -> None:
         sys.exit(f"Startup aborted: {e}")
     log.info("ads-pilot server for %s, %d allowed user(s)", settings.public_url, len(settings.allowed_users))
     # No access log: request lines of the sign-in contain one-time codes.
-    uvicorn.run(app, host="0.0.0.0", port=settings.port, access_log=False, log_level="warning")
+    # connection: close, because after a refused request (401) uvicorn drops the connection without saying so. The
+    # Cloudflare Worker would reuse it, and the next request, Claude looking for the sign-in, would fail.
+    uvicorn.run(app, host="0.0.0.0", port=settings.port, access_log=False, log_level="warning",
+                headers=[("connection", "close")])
 
 
 if __name__ == "__main__":
