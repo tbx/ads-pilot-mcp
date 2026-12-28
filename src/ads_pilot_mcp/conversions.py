@@ -2,18 +2,17 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Conversion actions: list them, change their status, change their settings.
 
-Conversion actions decide what smart bidding optimizes for, so the write tools need the access
-level "full" and check more than other tools:
+Conversion actions decide what smart bidding optimizes for, so the write tools always need the extra
+confirmation (confirm_critical) and check more than other tools:
 - The API can set ENABLED and REMOVED, not HIDDEN (Google rejects it: BLOCKED_VALUE). Hiding stays
   a Google Ads UI action; making an action secondary (primary_for_goal=false) is the API way to stop
   it from steering bids.
-- REMOVED is final (Google cannot enable a removed conversion action again). Removing is only
-  allowed when the action had no conversions in the last conversion_remove_lookback_days days.
+- REMOVED is final (Google cannot enable a removed conversion action again). Removing an action with
+  conversions in the last conversion_remove_lookback_days days gives a critical warning.
 - Universal Analytics actions cannot be changed through the API at all (MUTATE_NOT_ALLOWED).
   For GA4 imports, counting type and click-through window come from GA4 and are immutable.
 - If a change leaves a conversion goal (category + origin) without any enabled primary action, the
-  campaigns bidding on that goal are named. When one of them uses smart bidding, the change is
-  blocked unless allow_goal_loss=true.
+  campaigns bidding on that goal are named, as a critical warning when one of them uses smart bidding.
 - Google-owned actions (origin GOOGLE_HOSTED, e.g. local actions, store visits) and actions owned
   by a manager account are refused.
 ads-pilot never creates conversion actions and never changes campaign goals.
@@ -150,9 +149,8 @@ def _label(row: dict[str, Any]) -> str:
     return f"conversion action '{row['conversion_action.name']}' ({row['conversion_action.type']})"
 
 
-def goal_check(ads: Ads, cid: str, login: str | None, leaving: list[dict[str, Any]], allow_goal_loss: bool,
-               plan: Plan) -> None:
-    """Warn, or block, when actions that stop counting as enabled primary leave a goal empty."""
+def goal_check(ads: Ads, cid: str, login: str | None, leaving: list[dict[str, Any]], plan: Plan) -> None:
+    """Warn when actions that stop counting as enabled primary leave a goal empty."""
     goals = {(r["conversion_action.category"], r["conversion_action.origin"]) for r in leaving
              if r["conversion_action.status"] == "ENABLED" and r["conversion_action.primary_for_goal"]}
     if not goals:
@@ -170,24 +168,22 @@ def goal_check(ads: Ads, cid: str, login: str | None, leaving: list[dict[str, An
                               "campaign_conversion_goal.category, campaign_conversion_goal.origin FROM campaign_conversion_goal "
                               "WHERE campaign_conversion_goal.biddable = TRUE AND campaign.status != 'REMOVED'",
                               login_customer_id=login, max_rows=1000)
-    blocked = []
     for category, origin in empty:
         hit = [c for c in campaigns if (c["campaign_conversion_goal.category"], c["campaign_conversion_goal.origin"])
                == (category, origin)]
         smart = [c for c in hit if c["campaign.bidding_strategy_type"] in SMART_BIDDING]
         names = ", ".join(f"'{c['campaign.name']}' ({c['campaign.bidding_strategy_type']})" for c in hit) or "none"
-        plan.warnings.append(f"Goal {category} ({origin}) would have no enabled primary conversion action left. "
-                             f"Campaigns bidding on it: {names}.")
+        text = (f"Goal {category} ({origin}) would have no enabled primary conversion action left. "
+                f"Campaigns bidding on it: {names}.")
         if smart:
-            blocked.append(f"{category} ({origin}): " + ", ".join(f"'{c['campaign.name']}'" for c in smart))
-    if blocked and not allow_goal_loss:
-        raise WriteRefused("Blocked: smart bidding campaigns would lose their last primary conversion action for "
-                           + "; ".join(blocked) + ". They would bid without that goal. Add another primary action first, "
-                           "or repeat with allow_goal_loss=true if this is really intended.")
+            plan.critical.append(f"{text} Smart bidding would run without that goal. Safer: add another primary action "
+                                 "first.")
+        else:
+            plan.warnings.append(text)
 
 
 def plan_conversion_status(ads: Ads, cid: str, login: str | None, ids: list[str], status: str,
-                           allow_goal_loss: bool, profile: Profile) -> Plan:
+                           profile: Profile) -> Plan:
     status = str(status or "").strip().upper()
     if status == "HIDDEN":
         raise WriteRefused("Google does not allow hiding conversion actions through the API. Hide them in Google Ads, "
@@ -216,13 +212,13 @@ def plan_conversion_status(ads: Ads, cid: str, login: str | None, ids: list[str]
                      if counts.get(r["conversion_action.resource_name"], {}).get("all_conversions", 0) > 0]
         if with_data:
             listed = "; ".join(f"'{r['conversion_action.name']}' ({n:g})" for r, n in with_data)
-            raise WriteRefused(f"Not removed: these actions had conversions in the last {days} days: {listed}. "
-                               "Removing is final and only allowed without data. Make them secondary instead "
-                               "(set_conversion_action_settings primary_for_goal=false) or hide them in Google Ads.")
-        plan.warnings.append("Removing is final: Google cannot enable a removed conversion action again, and "
+            plan.critical.append(f"These actions had conversions in the last {days} days: {listed}. Removing them is "
+                                 "final. Safer: make them secondary (set_conversion_action_settings "
+                                 "primary_for_goal=false) or hide them in Google Ads.")
+        plan.critical.append("Removing is final: Google cannot enable a removed conversion action again, and "
                              "revert_change cannot undo it. Past conversions stay in the reports.")
     if status == "REMOVED":
-        goal_check(ads, cid, login, todo, allow_goal_loss, plan)
+        goal_check(ads, cid, login, todo, plan)
 
     client = ads.client(login)
     for r in todo:
@@ -255,7 +251,7 @@ SETTINGS = {  # parameter -> (field path in the API, column in our query)
 
 
 def plan_conversion_settings(ads: Ads, cid: str, login: str | None, conversion_action_id: str,
-                             values: dict[str, Any], allow_goal_loss: bool, profile: Profile) -> Plan:
+                             values: dict[str, Any], profile: Profile) -> Plan:
     values = {k: v for k, v in values.items() if v is not None}
     unknown = set(values) - set(SETTINGS)
     if unknown:
@@ -318,7 +314,7 @@ def plan_conversion_settings(ads: Ads, cid: str, login: str | None, conversion_a
     changed = {c.field for c in plan.changes}
     if "primary_for_goal" in changed:
         if values["primary_for_goal"] is False:
-            goal_check(ads, cid, login, [row], allow_goal_loss, plan)
+            goal_check(ads, cid, login, [row], plan)
         elif row["conversion_action.status"] == "ENABLED":
             plan.warnings.append(f"{_label(row)} becomes a primary action for goal {row['conversion_action.category']} "
                                  f"({row['conversion_action.origin']}). Smart bidding campaigns on that goal start "
@@ -338,7 +334,7 @@ def plan_revert(ads: Ads, cid: str, login: str | None, entry: dict[str, Any], pr
             raise WriteRefused("Removing a conversion action is final. Google cannot enable it again, so this cannot be "
                                "reverted. Create a new conversion action in Google Ads if needed.")
         raise WriteRefused(f"The old status was {old}. The API cannot set {old}, so set it back in Google Ads.")
-    plan = plan_conversion_settings(ads, cid, login, oid, {field: old}, False, profile)
+    plan = plan_conversion_settings(ads, cid, login, oid, {field: old}, profile)
     if not plan.changes:
         raise WriteRefused(f"Nothing to revert: {field} already is the old value '{old}'.")
     if str(plan.changes[0].old).lower() != str(new).lower():
