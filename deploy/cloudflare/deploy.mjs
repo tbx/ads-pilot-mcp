@@ -9,6 +9,7 @@
 //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET        login of type "Web application" from the Google Cloud project
 //   ALLOWED_USERS                                 email addresses that may sign in, separated by commas
 //   PUBLIC_DOMAIN                                 optional own domain, e.g. ads.example.com (its DNS must be at Cloudflare)
+//   ADMIN_TOKEN                                   optional, turns on customers: the password for /admin, 32+ characters
 //   SETTINGS                                      optional, options as in profiles/example.yaml, without auth
 
 import { spawnSync } from "node:child_process";
@@ -25,6 +26,8 @@ for (const name of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "GOOGLE_CLI
 }
 const domain = env.PUBLIC_DOMAIN?.trim();
 if (domain && !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(domain)) fail("PUBLIC_DOMAIN must look like ads.example.com, without https://");
+
+if (env.ADMIN_TOKEN?.trim() && env.ADMIN_TOKEN.trim().length < 32) fail("ADMIN_TOKEN needs at least 32 random characters, e.g. from: openssl rand -hex 32");
 
 const wrangler = (args, options = {}) => spawnSync("npx", ["wrangler", ...args], { encoding: "utf8", ...options });
 
@@ -46,6 +49,7 @@ try {
     GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET.trim(),
     ALLOWED_USERS: env.ALLOWED_USERS.trim(),
     SETTINGS: env.SETTINGS ?? "",
+    ADMIN_TOKEN: env.ADMIN_TOKEN?.trim() ?? "",
     PUBLIC_URL: domain ? `https://${domain}` : "",
     ...newEncryptionSecret(),
   };

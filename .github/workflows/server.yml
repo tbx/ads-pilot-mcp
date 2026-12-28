@@ -32,6 +32,7 @@ jobs:
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           ALLOWED_USERS: ${{ secrets.ALLOWED_USERS }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
           SETTINGS: ${{ secrets.SETTINGS }}
           PUBLIC_DOMAIN: ${{ vars.PUBLIC_DOMAIN }}
           WRANGLER_SEND_METRICS: "false"

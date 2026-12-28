@@ -54,6 +54,7 @@ In your copy of this repository: **Settings** > **Environments** > **New environ
 | Secret | `GOOGLE_CLIENT_SECRET` | from step 2 |
 | Secret | `ALLOWED_USERS` | who may sign in, e.g. `me@example.com, colleague@example.com` |
 | Secret (optional) | `SETTINGS` | options as in [profiles/example.yaml](../profiles/example.yaml) without `auth`, e.g. `max_daily_budget: 100` |
+| Secret (optional) | `ADMIN_TOKEN` | turns on [customers](#customers-on-your-server) |
 | Variable (optional) | `PUBLIC_DOMAIN` | own domain, e.g. `ads.example.com` |
 
 **Actions** > **Server** > **Run workflow**. It builds and deploys the server. Run it again to install an update or after changing a value. Unlocked accounts, change log and sign-ins stay.
@@ -85,13 +86,27 @@ Update: `git pull && docker compose up -d --build`. Back up the volume `data` an
 
 - **Only listed people get in.** The email address must be confirmed by Google and be on the list. This is checked on every request, so removing someone works as soon as the server has restarted (on Cloudflare: after running the workflow).
 - **Everyone acts as themselves.** Each call to Google Ads uses the token of the person who is signed in. Unlocked accounts and confirmation codes also count per person.
-- **The change log is shared.** `recent_changes` shows all changes made through this server to everyone on the list. So put only people of one team on one server, not people from different companies.
+- **The change log is shared.** `recent_changes` shows all changes made through this server to everyone on the list. So put only people of one team on the list, not people from different companies. Those get [their own server](#customers-on-your-server).
 - **Encrypted storage.** Google tokens, unlocked accounts and change log are encrypted before they are stored. On Cloudflare the key is created at the first deployment and stored as a secret nobody can read again.
 - **Sign-ins only go to Claude:** claude.ai, claude.com and Claude Code on your own computer.
 - **Stop access at once:** remove the app at <https://myaccount.google.com/connections>.
 
-## Using it for clients
+## Customers on your server
 
-Working in your clients' accounts yourself, with your own Google access to these accounts, is what this server is made for.
+Working in your clients' accounts yourself, with your own Google access, needs nothing from this section.
 
-Letting clients use your server is different. Google's [developer policies](https://support.google.com/adspolicy/answer/6169371) do not allow hosted services, MCP servers included, that only pass on Google Ads access, and expect clients to use their own Google Cloud project. Google reviews planned services on request. Clients who want to use ads-pilot themselves can run their own server with this guide.
+If clients should use ads-pilot in their own Claude, each one gets a separate server at `https://<your server>/c/<name>/mcp` (Cloudflare only). Separate means: own container, own database, own keys, and the client's **own Google Cloud project**. You maintain the server, the client signs in with Google.
+
+> **Before the first paying client, ask Google.** Google's [developer policies](https://support.google.com/adspolicy/answer/6169371) do not allow hosted services, MCP servers included, that only pass on Google Ads access, and they expect clients to use their own Google Cloud project. ads-pilot meets the second point. Whether it counts as more than "passing on" is Google's decision; the policy page describes how to request a review.
+
+**Turn it on:** create a password with `openssl rand -hex 32`, add it as secret `ADMIN_TOKEN` in the GitHub environment `server`, and run the workflow again. Keep it in your password manager.
+
+**Add a client:**
+1. Open `https://<your server>/admin`, enter the password, choose a short name, click **Anlegen**.
+2. Send the setup link to the client. It works once, for 14 days. The page guides them through their Google project, asks for client ID, client secret and email addresses, and then shows the address for Claude.
+
+**Block, unblock, delete:** also on `/admin`. Blocking stops a client at once and keeps the data. Deleting removes sign-ins and change log for good. For a new list of people or a new client secret, send a new setup link; the data stays.
+
+What you as the operator can see: names, status and email addresses on `/admin`. Google logins and change logs are encrypted and not shown anywhere. Technically you run the server and hold its keys, so you need a data processing agreement with each client and a privacy policy.
+
+Up to 10 servers run at the same time (`max_instances` in `deploy/cloudflare/wrangler.jsonc`). Sleeping ones do not count.

@@ -1,5 +1,5 @@
 {
-  // One ads-pilot server on Cloudflare: a Worker in front, one container behind it, one database.
+  // ads-pilot on Cloudflare: a Worker in front, one container and one database per server (your own and each customer).
   // Deployed by deploy.mjs. Guide: docs/server.md
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "ads-pilot",
@@ -13,11 +13,11 @@
       "image": "../../Dockerfile",
       "image_build_context": "../..",
       "instance_type": "basic",
-      "max_instances": 1
+      "max_instances": 10
     }
   ],
-  "durable_objects": { "bindings": [{ "name": "SERVER", "class_name": "AdsPilot" }] },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AdsPilot"] }],
+  "durable_objects": { "bindings": [{ "name": "SERVER", "class_name": "AdsPilot" }, { "name": "DIRECTORY", "class_name": "Directory" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AdsPilot", "Directory"] }],
   "ratelimits": [{ "name": "SIGN_IN_LIMIT", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }],
   "observability": { "enabled": true }
 }
