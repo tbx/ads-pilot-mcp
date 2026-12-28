@@ -1,4 +1,4 @@
-# Publishes the landing page in site/ to GitHub Pages on every push to main
+# Publishes site/ (the redirect to leingruber.com/ads-pilot) to GitHub Pages on every push to main
 # that touches site/. Enable once: Settings > Pages > Source: GitHub Actions.
 name: Pages
 
