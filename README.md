@@ -134,6 +134,10 @@ Restart Claude Desktop. Then ask for example: *"Show my ads-pilot profile"* or *
 
 Claude Code: `claude mcp add ads-pilot-acme -e ADS_PILOT_PROFILE=acme -- uv --directory /full/path/to/ads-pilot-mcp run ads-pilot-mcp`
 
+## Run it as a server
+
+With an HTTPS address, for claude.ai, the mobile app and colleagues: [docs/server.md](docs/server.md) (Cloudflare or a VPS with Docker).
+
 ## Landing page
 
 `site/` is the page at https://tbx.github.io/ads-pilot-mcp/, published by `.github/workflows/pages.yml` on every push that touches `site/`. After changing the hero headline, render the share image again:
@@ -167,7 +171,7 @@ uv run python scripts/og/render.py
 3. **Extend:** create Performance Max and other campaign types, image and video assets, keyword research
 4. **Accompany:** recurring checks and reports; Claude proposes, a human approves
 
-**Option at any stage: run it on your own server.** Today Claude Desktop starts ads-pilot on your Mac. Run on your own server over HTTPS with a sign-in, it can be added to Claude as a custom connector and used from claude.ai, the mobile app and by colleagues. Still self-hosted, still your own Google Cloud project, same guardrails.
+**On your Mac or on your own server.** As a server with HTTPS and Google sign-in, ads-pilot is a custom connector in Claude: usable from claude.ai, the mobile app and by colleagues. Still self-hosted, still your own Google Cloud project, same guardrails. Guide for Cloudflare and VPS: [docs/server.md](docs/server.md).
 
 ## Status
 

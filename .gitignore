@@ -2,6 +2,8 @@
 profiles/*
 !profiles/example.yaml
 *.json
+!deploy/cloudflare/package.json
+!deploy/cloudflare/package-lock.json
 
 logs/
 .venv/
@@ -11,3 +13,9 @@ __pycache__/
 dist/
 .DS_Store
 .claude/
+
+node_modules/
+.wrangler/
+.env
+.dev.vars
+/data/

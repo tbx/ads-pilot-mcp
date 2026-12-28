@@ -65,13 +65,13 @@ Agencies face one more risk that hardly any tool guards against on purpose: **a 
 | 3: Extend | Specialist | Create Performance Max and other campaign types, image and video assets, keyword research |
 | 4: Accompany | Account manager | Recurring checks and reports. Claude proposes, a human approves. |
 
-**Option at any stage: your own server.** Today Claude Desktop starts ads-pilot locally on your Mac. Run on your own server (HTTPS, with a sign-in), it becomes a custom connector in Claude: usable from claude.ai in the browser, the mobile app and by colleagues, and the basis for scheduled checks in version 4. It stays self-hosted, with your own Google Cloud project.
+**On your Mac or on your own server.** Claude Desktop starts ads-pilot locally on your Mac. Run on [your own server](server.md) (HTTPS, with Google sign-in), it becomes a custom connector in Claude: usable from claude.ai in the browser, the mobile app and by colleagues, and the basis for scheduled checks in version 4. It stays self-hosted, with your own Google Cloud project.
 
 The guardrails apply in every version and on every setup.
 
 ## What it deliberately is not
 
-- **Not a hosted service.** Every user brings their own Google Cloud project and runs ads-pilot on their own Mac or server.
+- **Not shared Google access.** Everyone uses their own Google Cloud project, on their own Mac, on their own server, or on a server someone manages for them.
 - **Not an all-in-one tool for every ad platform.** Google Ads only, done thoroughly.
 - **Not an autopilot.** Claude proposes and executes, a human approves.
 

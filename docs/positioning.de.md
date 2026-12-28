@@ -65,13 +65,13 @@ Für Agenturen kommt ein Risiko dazu, das kaum ein Werkzeug gezielt abfängt: **
 | 3: Erweitern | Spezialist | Performance Max und weitere Kampagnentypen anlegen, Bild- und Video-Assets, Keyword-Recherche |
 | 4: Begleiten | Account Manager | Wiederkehrende Kontrollen und Berichte. Claude schlägt vor, der Mensch gibt frei. |
 
-**Option in jeder Stufe: der eigene Server.** Heute startet Claude Desktop ads-pilot lokal auf dem Mac. Auf einem eigenen Server (HTTPS, mit Anmeldung) wird daraus ein benutzerdefinierter Konnektor in Claude: nutzbar in claude.ai im Browser, in der Mobile-App und von Kollegen, und die Grundlage für regelmäßige Prüfungen in Version 4. Es bleibt selbst betrieben, mit dem eigenen Google-Cloud-Projekt.
+**Auf dem Mac oder auf dem eigenen Server.** Claude Desktop startet ads-pilot lokal auf dem Mac. Auf dem [eigenen Server](server.md) (HTTPS, mit Google-Anmeldung) wird daraus ein benutzerdefinierter Konnektor in Claude: nutzbar in claude.ai im Browser, in der Mobile-App und von Kollegen, und die Grundlage für regelmäßige Prüfungen in Version 4. Es bleibt selbst betrieben, mit dem eigenen Google-Cloud-Projekt.
 
 Die Leitplanken gelten in jeder Version und in jeder Betriebsart.
 
 ## Was es bewusst nicht ist
 
-- **Kein gehosteter Dienst.** Jeder Nutzer verwendet sein eigenes Google-Cloud-Projekt und betreibt ads-pilot auf dem eigenen Mac oder Server.
+- **Kein geteilter Google-Zugang.** Alle nutzen ihr eigenes Google-Cloud-Projekt, auf dem eigenen Mac, auf dem eigenen Server oder auf einem Server, den jemand für sie betreut.
 - **Kein Alleskönner für alle Werbeplattformen.** Es geht nur um Google Ads, das aber gründlich.
 - **Kein Autopilot.** Claude schlägt vor und setzt um, der Mensch gibt frei.
 
