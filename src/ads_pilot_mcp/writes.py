@@ -82,15 +82,52 @@ class Plan:
     log_extra: dict = field(default_factory=dict)
 
 
+# ---- the change log --------------------------------------------------------
+
+
+class ChangeLog:
+    """The change log in a local file, one JSON line per change. The server stores it in a database instead."""
+
+    def __init__(self, path: Path):
+        self.path = path
+
+    def append(self, entries: list[dict[str, Any]]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as f:
+            for entry in entries:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def find(self, change_id: str) -> dict[str, Any] | None:
+        for line in self._lines():
+            if f'"{change_id}"' in line:
+                entry = json.loads(line)
+                if entry.get("change_id") == change_id:
+                    return entry
+        return None
+
+    def recent(self, limit: int) -> list[dict[str, Any]]:
+        """Newest first."""
+        return [json.loads(line) for line in reversed(self._lines()[-limit:])]
+
+    def _lines(self) -> list[str]:
+        if not self.path.is_file():
+            return []
+        return [line for line in self.path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
 # ---- the engine ------------------------------------------------------------
 
 
 class Writer:
-    def __init__(self, profile: Profile, ads: Ads, log_folder: Path):
+    def __init__(self, profile: Profile, ads: Ads, log_folder: Path, changelog: ChangeLog | None = None,
+                 secret: bytes | None = None, actor: Callable[[], str | None] | None = None):
+        """changelog, secret and actor are for the server: where changes are stored, a key for confirm tokens that
+        survives restarts, and who is signed in right now (part of the token and of every log entry)."""
         self.profile = profile
         self.ads = ads
-        self.changelog = log_folder / "changes.jsonl"
-        self._secret = secrets.token_bytes(32)  # tokens are only valid while this server runs
+        self.changelog = changelog or ChangeLog(log_folder / "changes.jsonl")
+        self._secret = secret or secrets.token_bytes(32)  # without a key, tokens are only valid while this process runs
+        self._actor = actor or (lambda: None)
 
     def run(
         self,
@@ -185,26 +222,16 @@ class Writer:
             )
 
     def find_change(self, change_id: str) -> dict[str, Any] | None:
-        if not self.changelog.is_file():
-            return None
-        for line in self.changelog.read_text(encoding="utf-8").splitlines():
-            if line.strip() and f'"{change_id}"' in line:
-                entry = json.loads(line)
-                if entry.get("change_id") == change_id:
-                    return entry
-        return None
+        return self.changelog.find(change_id)
 
     def recent_changes(self, limit: int) -> list[dict[str, Any]]:
-        if not self.changelog.is_file():
-            return []
-        lines = self.changelog.read_text(encoding="utf-8").splitlines()[-limit:]
-        return [json.loads(line) for line in reversed(lines) if line.strip()]
+        return self.changelog.recent(limit)
 
     def _token(self, tool: str, customer_id: str, plan: Plan, issued: int | None = None) -> str:
-        """HMAC over profile, account, tool and planned changes. With issued, the time is part of it."""
+        """HMAC over profile, account, tool, planned changes and signed-in user. With issued, the time is part of it."""
         payload = json.dumps(
             {"profile": self.profile.name, "customer": customer_id, "tool": tool,
-             "changes": [asdict(c) for c in plan.changes], "issued": issued},
+             "changes": [asdict(c) for c in plan.changes], "issued": issued, "user": self._actor()},
             sort_keys=True,
             default=str,
         )
@@ -212,32 +239,28 @@ class Writer:
         return f"{issued}.{digest}" if issued else digest
 
     def _log(self, tool: str, customer_id: str, changes: list[Change], extra: dict | None = None) -> list[str]:
-        """Append one line per change and return the change_ids."""
-        self.changelog.parent.mkdir(parents=True, exist_ok=True)
+        """Append one entry per change and return the change_ids."""
         now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-        ids = []
-        with self.changelog.open("a", encoding="utf-8") as f:
-            for change in changes:
-                change_id = uuid.uuid4().hex[:12]
-                ids.append(change_id)
-                entry = {
-                    "change_id": change_id,
-                    "time": now,
-                    "profile": self.profile.name,
-                    "customer_id": format_customer_id(customer_id),
-                    "tool": tool,
-                    "object": change.object,
-                    "field": change.field,
-                    "old": change.old,
-                    "new": change.new,
-                    "resource": change.resource,
-                    "object_type": change.object_type or None,
-                    "object_id": change.object_id or None,
-                    "name": change.name or None,
-                    **(extra or {}),
-                }
-                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
-        return ids
+        user = self._actor()
+        entries = [{
+            "change_id": uuid.uuid4().hex[:12],
+            "time": now,
+            "profile": self.profile.name,
+            **({"user": user} if user else {}),
+            "customer_id": format_customer_id(customer_id),
+            "tool": tool,
+            "object": change.object,
+            "field": change.field,
+            "old": change.old,
+            "new": change.new,
+            "resource": change.resource,
+            "object_type": change.object_type or None,
+            "object_id": change.object_id or None,
+            "name": change.name or None,
+            **(extra or {}),
+        } for change in changes]
+        self.changelog.append(entries)
+        return [entry["change_id"] for entry in entries]
 
 
 def _public(change: Change) -> dict[str, Any]:
