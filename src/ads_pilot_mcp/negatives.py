@@ -10,7 +10,7 @@ Levels:
 - account:     SharedCriterion in the account-level list (SharedSet of type
                ACCOUNT_LEVEL_NEGATIVE_KEYWORDS, linked via CustomerNegativeCriterion).
 
-Same rules as every write: dry run first, confirm token, allowlist, change log.
+Same rules as every write: dry run first, confirm token, unlocked accounts only, change log.
 Removing is allowed here, because it undoes mistakes.
 """
 

@@ -11,10 +11,12 @@ A profile file looks like this (see profiles/example.yaml):
       # or instead: json_key_file_path: /path/to/service-account.json
     login_customer_id: ""      # optional, manager account (MCC) ID
     default_customer_id: "123-456-7890"
-    accounts:                  # access level per account: read_only, standard or full
-      "123-456-7890": standard
-    max_daily_budget: 100      # optional, highest daily budget per campaign
-    max_budget_change_percent: 50   # optional, largest change per step
+    accounts:                  # optional: hold single accounts back (read_only or standard)
+      "234-567-8901": read_only
+    max_daily_budget: 100      # optional, budgets above this need an extra confirmation
+    max_budget_change_percent: 50   # optional, larger steps need an extra confirmation
+
+Accounts are unlocked in the chat, not here (see access.py).
 """
 
 from __future__ import annotations
@@ -42,9 +44,9 @@ AUTH_KEYS = {
 }
 
 
-# Access levels, modelled on Google Ads' own (read only, standard, admin):
-# read_only: reading and reports only. standard: the daily work (status, keywords, negatives, ad texts,
-# Performance Max texts, bids, budgets, targeting). full: also bid strategies, portfolios and conversion actions.
+# Optional limit per account, on top of what Google allows the login:
+# read_only: reading and reports only, cannot be unlocked in the chat. standard: the daily work, but no bid
+# strategies, portfolios and conversion actions. full: no limit from ads-pilot.
 LEVELS = ("read_only", "standard", "full")
 
 
@@ -74,7 +76,7 @@ class Profile:
     default_customer_id: str | None = None
     login_customer_id: str | None = None
     allowed_customer_ids: frozenset[str] = field(default_factory=frozenset)
-    # Budget guardrails: without max_daily_budget, budget changes are refused.
+    # Money limits (max_daily_budget, max_*_percent, max_target_cpa, max_cpc): going beyond needs an extra confirmation.
     max_daily_budget: float | None = None
     max_budget_change_percent: float = 50.0
     max_negative_keywords_per_call: int = 50
@@ -83,7 +85,8 @@ class Profile:
     max_target_change_percent: float = 30.0
     max_target_cpa: float | None = None
     max_cpc: float | None = None
-    # Access level per account (normalized ID -> level). Accounts in allowed_customer_ids (older profiles) are full.
+    # Limit per account (normalized ID -> level). Accounts listed here or in allowed_customer_ids (older profiles)
+    # count as unlocked, unless they are read_only or were locked in the chat.
     account_levels: dict[str, str] = field(default_factory=dict)
     allowed_bidding_strategies: frozenset[str] | None = None  # None = all supported strategies
     conversion_remove_lookback_days: int = 90
@@ -95,20 +98,6 @@ class Profile:
     def resolve_login_customer_id(self, login_customer_id: str | None) -> str | None:
         value = login_customer_id or self.login_customer_id
         return normalize_customer_id(value) if value else None
-
-    def level_for(self, customer_id: str) -> str:
-        cid = normalize_customer_id(customer_id)
-        if cid in self.account_levels:
-            return self.account_levels[cid]
-        return "full" if cid in self.allowed_customer_ids else "read_only"
-
-    def is_write_allowed(self, customer_id: str) -> bool:
-        return self.level_for(customer_id) != "read_only"
-
-    def writable_accounts(self) -> dict[str, str]:
-        """Formatted account ID -> level, for every account that is not read_only."""
-        ids = set(self.allowed_customer_ids) | set(self.account_levels)
-        return {format_customer_id(c): self.level_for(c) for c in sorted(ids) if self.level_for(c) != "read_only"}
 
 
 def profiles_dir() -> Path:

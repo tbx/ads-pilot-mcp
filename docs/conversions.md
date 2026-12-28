@@ -1,20 +1,20 @@
 # Conversion actions: what ads-pilot can change
 
-Conversion actions decide what smart bidding optimizes for. That is why the write tools need the access level `full` and check more than other tools.
+Conversion actions decide what smart bidding optimizes for. That is why the write tools always ask for a second confirmation (`confirm_critical=true`) and check more than other tools.
 
 ## Tools
 
 | Tool | What it does |
 |---|---|
 | `list_conversion_actions` | Every action with type, category, origin, status, primary or secondary, counting, value, windows, call length, GA4 property and event, conversions in the last 90 days, and whether ads-pilot can change it |
-| `set_conversion_action_status` | Enable or remove actions (level `full`) |
-| `set_conversion_action_settings` | Primary or secondary, default value, always use default value, counting, click-through and view-through window, minimum call length (level `full`) |
+| `set_conversion_action_status` | Enable or remove actions |
+| `set_conversion_action_settings` | Primary or secondary, default value, always use default value, counting, click-through and view-through window, minimum call length |
 
 ## Rules
 
-- **Removing is final.** Google cannot enable a removed action again, so `revert_change` cannot undo it. Removing is only allowed when the action had no conversions in the last `conversion_remove_lookback_days` days (profile, default 90).
+- **Removing is final.** Google cannot enable a removed action again, so `revert_change` cannot undo it. If an action had conversions in the last `conversion_remove_lookback_days` days (profile, default 90), the dry run names it in the critical warnings and suggests making it secondary instead.
 - **Hiding is not possible through the API.** Google rejects it (`BLOCKED_VALUE`). Hide actions in Google Ads, or make them secondary (`primary_for_goal=false`) so they no longer steer bidding.
-- **Goal protection.** If a change leaves a conversion goal (category plus origin, e.g. "Submit lead form, website") without any enabled primary action, the dry run names every campaign that bids on that goal. If one of them uses smart bidding, the change is blocked unless `allow_goal_loss=true`.
+- **Goal protection.** If a change leaves a conversion goal (category plus origin, e.g. "Submit lead form, website") without any enabled primary action, the dry run names every campaign that bids on that goal. If one of them uses smart bidding, that becomes a critical warning.
 - **Secondary to primary:** the dry run warns that smart bidding campaigns on that goal start learning again.
 - **Value and counting changes** apply from now on. Past conversions are not recalculated.
 - **Not part of ads-pilot:** creating conversion actions (tag, code snippet), account settings for conversions (enhanced conversions, consent, customer match), offline conversion uploads, changing campaign goals.

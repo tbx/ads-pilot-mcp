@@ -27,15 +27,15 @@ Für Agenturen kommt ein Risiko dazu, das kaum ein Werkzeug gezielt abfängt: **
 | **Klein** | Wenige Werkzeuge für die tägliche Kontobetreuung. Claude wählt zuverlässig das richtige aus, und der Kontext bleibt frei für die eigentliche Arbeit. |
 | **Lokal** | Läuft auf dem eigenen Rechner, mit dem eigenen Google-Cloud-Projekt. Kein Dienst dazwischen, keine Daten bei Dritten. |
 | **Nachprüfbar** | Der ganze Code ist in einer Stunde gelesen. Wer ihn einsetzt, weiß, was er tut. |
-| **Leitplanken** | Probelauf vor jeder Änderung, Zugriffsstufe pro Konto, kein Löschen von Kampagnen, Anzeigen oder Keywords, Protokoll mit altem und neuem Wert. |
+| **Leitplanken** | Probelauf vor jeder Änderung, jedes Konto einzeln freigeschaltet, kein Löschen von Kampagnen, Anzeigen oder Keywords, Protokoll mit altem und neuem Wert. |
 
 ## Die Leitplanken im Detail
 
 1. **Probelauf ist Standard.** Jede Änderung wird zuerst nur geprüft und zeigt alten und neuen Wert. Ausgeführt wird erst nach ausdrücklicher Bestätigung, innerhalb von 15 Minuten nach dem Probelauf.
-2. **Zugriffsstufe pro Konto.** Wie bei Google Ads: nur lesen, Standard (die tägliche Arbeit) oder voll (auch Gebotsstrategien und Conversion-Aktionen). Nicht eingetragene Konten sind nur lesbar. Claude kann die Stufen nicht ändern.
+2. **Jedes Konto wird einzeln freigeschaltet.** Zunächst kann Claude nur lesen. Sie schalten jedes Konto einmal frei, direkt im Chat. Ein Verwaltungskonto öffnet nie alle Kunden auf einmal. Im freigeschalteten Konto gilt Ihre Zugriffsebene bei Google Ads, eigene Stufen müssen Sie nicht pflegen.
 3. **Ein Profil pro Kunde.** Das Profil wird beim Start festgelegt. Jede Antwort nennt Profil und Kunden-ID.
-4. **Kein Löschen.** Kampagnen, Anzeigengruppen, Anzeigen und Keywords werden nur pausiert. Entfernen geht nur bei Dingen, die man wieder hinzufügen kann, etwa negative Keywords oder Standorte. Einzige endgültige Ausnahme: Conversion-Aktionen ohne Daten, in der Stufe voll. Jede andere protokollierte Änderung lässt sich mit einem Aufruf zurücknehmen.
-5. **Keine heiklen Bereiche.** Keine Abrechnung, Nutzer oder Kontoeinstellungen. Kampagnenbudgets nur bis zu einer Obergrenze pro Profil und in begrenzten Schritten.
+4. **Kein Löschen.** Kampagnen, Anzeigengruppen, Anzeigen und Keywords werden nur pausiert. Entfernen geht nur bei Dingen, die man wieder hinzufügen kann, etwa negative Keywords oder Standorte. Einzige endgültige Ausnahme: Conversion-Aktionen, nach einer zweiten Bestätigung. Jede andere protokollierte Änderung lässt sich mit einem Aufruf zurücknehmen.
+5. **Keine heiklen Bereiche.** Keine Abrechnung, Nutzer oder Kontoeinstellungen. Große Budgetsprünge, neue Gebotsstrategien und Änderungen an Conversion-Aktionen kommen mit einer deutlichen Warnung und brauchen eine zweite Bestätigung.
 6. **Lückenloses Protokoll.** Jede ausgeführte Änderung mit Zeit, Profil, Konto, Objekt, altem und neuem Wert. So lässt sie sich gegenüber dem Kunden belegen und bei Bedarf von Hand zurücknehmen.
 
 ## Was es kann
@@ -47,12 +47,12 @@ Für Agenturen kommt ein Risiko dazu, das kaum ein Werkzeug gezielt abfängt: **
 - Keywords zu Anzeigengruppen hinzufügen
 - Gebotsanpassungen für Geräte und Uhrzeiten (Werbezeitplaner)
 - Finale URL, Titel und Texte von Responsive Search Ads ändern
-- Tagesbudgets von Kampagnen, innerhalb der Grenzen im Profil
+- Tagesbudgets von Kampagnen, jenseits Ihrer Grenzen mit zweiter Bestätigung
 - Negative Keywords auf Kampagnen-, Anzeigengruppen-, Listen- und Kontoebene, auch für Performance Max
 - Standort- und Sprachausrichtung, Suchnetzwerk-Partner und Displaynetzwerk
 - Ziel-CPA und Ziel-ROAS, max. CPC bei manuellen Geboten
-- Gebotsstrategie wechseln, auch als gemeinsame Strategie mehrerer Kampagnen mit getrennten Budgets (Stufe voll)
-- Conversion-Aktionen: auflisten, aktivieren, ungenutzte entfernen, primär oder sekundär, Wert, Zählweise, Zeiträume (Stufe voll)
+- Gebotsstrategie wechseln, auch als gemeinsame Strategie mehrerer Kampagnen mit getrennten Budgets
+- Conversion-Aktionen: auflisten, aktivieren, ungenutzte entfernen, primär oder sekundär, Wert, Zählweise, Zeiträume
 - Performance Max: Text-Assets, Suchthemen, Marken-Ausschlüsse
 - Jede protokollierte Änderung mit einem Aufruf zurücknehmen
 - Fertige Berichte: Kampagnen, Suchbegriffe (auch Performance Max), Performance-Max-Kanäle, Ausrichtung
@@ -65,7 +65,7 @@ Für Agenturen kommt ein Risiko dazu, das kaum ein Werkzeug gezielt abfängt: **
 | 3: Erweitern | Spezialist | Performance Max und weitere Kampagnentypen anlegen, Bild- und Video-Assets, Keyword-Recherche |
 | 4: Begleiten | Account Manager | Wiederkehrende Kontrollen und Berichte. Claude schlägt vor, der Mensch gibt frei. |
 
-**Option in jeder Stufe: der eigene Server.** Heute startet Claude Desktop ads-pilot lokal auf dem Mac. Auf einem eigenen Server (HTTPS, mit Anmeldung) wird daraus ein benutzerdefinierter Konnektor in Claude: nutzbar in claude.ai im Browser, in der Mobile-App und von Kollegen, und die Grundlage für regelmäßige Prüfungen in Version 4. Es bleibt selbst betrieben, mit dem eigenen Google-Cloud-Projekt.
+**Auf dem Mac oder auf dem eigenen Server.** Claude Desktop startet ads-pilot lokal auf dem Mac. Auf dem [eigenen Server](server.md) (HTTPS, mit Google-Anmeldung) wird daraus ein benutzerdefinierter Konnektor in Claude: nutzbar in claude.ai im Browser, in der Mobile-App und von Kollegen, und die Grundlage für regelmäßige Prüfungen in Version 4. Es bleibt selbst betrieben, mit dem eigenen Google-Cloud-Projekt.
 
 Die Leitplanken gelten in jeder Version und in jeder Betriebsart.
 
@@ -89,13 +89,13 @@ ads-pilot-mcp setzt bewusst auf weniger Umfang, auf Ruhe statt Tempo und auf Sch
 
 **GitHub-Beschreibung (Englisch, eine Zeile)**
 
-> Local MCP server for Google Ads with dry runs, access levels per account and a change log.
+> Local MCP server for Google Ads with dry runs, accounts unlocked one by one and a change log.
 
 **Mini-Intro für die README**
 
 > **ads-pilot-mcp** lässt Claude in Google-Ads-Konten arbeiten, ohne die Weboberfläche zu bedienen: auswerten, Keywords und Anzeigen pausieren oder aktivieren, Keywords ergänzen, Gebote und Gebotsstrategien anpassen, Anzeigentexte überarbeiten, Conversion-Aktionen aufräumen.
 >
-> Gebaut für alle, die mehrere Kundenkonten betreuen. Jede Änderung startet als Probelauf mit altem und neuem Wert. Ausgeführt wird erst nach Bestätigung und nur im Rahmen der Zugriffsstufe, die das Profil pro Konto festlegt. Alles landet in einem Änderungsprotokoll. Budgets ändern sich nur innerhalb der Grenzen, die Sie pro Profil festlegen; Löschen von Kampagnen, Anzeigen oder Keywords und die Abrechnung sind bewusst nicht möglich.
+> Gebaut für alle, die mehrere Kundenkonten betreuen. Jede Änderung startet als Probelauf mit altem und neuem Wert. Ausgeführt wird erst nach Bestätigung und nur in Konten, die Sie einzeln freigeschaltet haben. Was dort möglich ist, bestimmt Ihre Zugriffsebene bei Google Ads. Riskante Schritte fragen ein zweites Mal nach. Alles landet in einem Änderungsprotokoll. Löschen von Kampagnen, Anzeigen oder Keywords und die Abrechnung sind bewusst nicht möglich.
 >
 > Klein und lokal: Der Server läuft auf dem eigenen Rechner mit dem eigenen Google-Cloud-Projekt, und der Code ist schnell gelesen.
 >

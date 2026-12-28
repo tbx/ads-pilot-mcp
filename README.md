@@ -4,11 +4,11 @@
 
 ads-pilot-mcp lets Claude work in Google Ads accounts without touching the web interface: report, pause or enable keywords and ads, add keywords, adjust bids and bid strategies, refine ad copy, tidy up conversion actions.
 
-Built for anyone who manages several client accounts. Every change starts as a dry run showing the old and the new value. It only runs after confirmation, and only within the access level the profile sets per account (read only, standard or full). Everything goes into a change log. Budgets change only within the limits you set per profile; deleting campaigns, ads or keywords, billing and user management are deliberately out of reach.
+Built for anyone who manages several client accounts. Every change starts as a dry run showing the old and the new value. It only runs after confirmation, and only in accounts you have unlocked one by one, right in the chat. There, your access level in Google Ads decides what is possible. Risky steps, such as big budget jumps or a new bid strategy, come with a clear warning and ask a second time. Everything goes into a change log. Deleting campaigns, ads or keywords, billing and user management are deliberately out of reach.
 
 Small and local: the server runs on your own machine with your own Google Cloud project, and the code is quick to read. For reporting only, Google's own [Google Ads MCP server](https://github.com/googleads/google-ads-mcp) is a good choice too.
 
-> **Deutsch:** ads-pilot-mcp lässt Claude in Google-Ads-Konten arbeiten, ohne die Weboberfläche zu bedienen: auswerten, Keywords und Anzeigen pausieren oder aktivieren, Keywords ergänzen, Gebote und Gebotsstrategien anpassen, Anzeigentexte überarbeiten, Conversion-Aktionen aufräumen. Jede Änderung startet als Probelauf mit altem und neuem Wert, wird erst nach Bestätigung ausgeführt, nur im Rahmen der Zugriffsstufe pro Konto (nur lesen, Standard oder voll), und landet im Änderungsprotokoll. Mehr dazu: [docs/positioning.de.md](docs/positioning.de.md).
+> **Deutsch:** ads-pilot-mcp lässt Claude in Google-Ads-Konten arbeiten, ohne die Weboberfläche zu bedienen: auswerten, Keywords und Anzeigen pausieren oder aktivieren, Keywords ergänzen, Gebote und Gebotsstrategien anpassen, Anzeigentexte überarbeiten, Conversion-Aktionen aufräumen. Jede Änderung startet als Probelauf mit altem und neuem Wert, wird erst nach Bestätigung ausgeführt, nur in einzeln freigeschalteten Konten, und landet im Änderungsprotokoll. Was dort möglich ist, bestimmt Ihre Zugriffsebene bei Google Ads. Bei riskanten Schritten warnt ads-pilot deutlich und fragt ein zweites Mal. Mehr dazu: [docs/positioning.de.md](docs/positioning.de.md).
 
 ## What Claude can do
 
@@ -16,7 +16,7 @@ Small and local: the server runs on your own machine with your own Google Cloud 
 
 | Tool | What it does |
 |---|---|
-| `show_profile` | Active profile, default account, access level per account, all limits |
+| `show_profile` | Active profile, default account, which accounts are unlocked, all limits |
 | `list_accounts` | All Google Ads accounts the login can see, incl. clients under a manager account |
 | `run_gaql` | Any read-only GAQL query; money also as normal amounts plus currency; suggests valid fields on errors |
 | `describe_resource` | Fields, segments, metrics and enum values of a resource, to write GAQL that works |
@@ -28,42 +28,43 @@ Small and local: the server runs on your own machine with your own Google Cloud 
 | `list_bidding_strategies` | Portfolio bid strategies with targets, campaigns, budgets and Google's status per campaign |
 | `recent_changes` | Latest executed changes from the change log, with their `change_id` |
 
-**Change** (every one: dry run first, then confirm; level = access level the account needs)
+**Change** (every one: dry run first, then confirm; only in unlocked accounts; ⚠ = always asks a second time)
 
-| Tool | Level | What it does |
-|---|---|---|
-| `set_status` | standard | Pause or enable keywords, ads, ad groups, campaigns and Performance Max asset groups |
-| `add_keywords` | standard | Add keywords (exact, phrase, broad) to an ad group |
-| `add_negative_keywords` | standard | Negative keywords on a campaign (incl. Performance Max), ad group, negative keyword list or the account-level list |
-| `remove_negative_keywords` | standard | Remove negative keywords again, to undo mistakes |
-| `manage_negative_keyword_list` | standard | Create a negative keyword list, attach it to a campaign or detach it |
-| `set_campaign_budget` | standard | Daily budget of a campaign, within the profile's limits |
-| `set_bidding_target` | standard | Target CPA or target ROAS of the current strategy, within the profile's limits; never switches strategies |
-| `set_keyword_bid` | standard | Max CPC of keywords or ad groups with manual CPC bidding |
-| `set_bidding_strategy` | full | Switch the bid strategy: Maximize conversions (opt. target CPA), Maximize conversion value (opt. target ROAS), Maximize clicks (opt. max CPC), Manual CPC, Target impression share. Performance Max: the two Maximize conversion strategies |
-| `manage_portfolio_bidding_strategy` | full | Portfolio bid strategies shared by several Search campaigns, each keeping its own budget: create, assign, unassign, update targets, remove unused ones |
-| `set_conversion_action_status` | full | Enable or remove conversion actions; removing only without conversions in the last 90 days, blocked when a smart bidding campaign would lose its last primary action, unless explicitly allowed |
-| `set_conversion_action_settings` | full | Primary or secondary, value, counting, conversion windows, minimum call length |
-| `set_device_bid_adjustment` | standard | Bid adjustment per device, -100% to +900% |
-| `set_ad_schedule_bid_adjustment` | standard | Bid adjustment per time window (ad schedule) |
-| `set_location_targeting` | standard | Add, exclude or remove locations (by ID or name), presence or interest; warns before a campaign would run worldwide |
-| `set_language_targeting` | standard | Add or remove target languages (by ID, code or name) |
-| `set_network_settings` | standard | Search partners and Display network on or off (Search campaigns only) |
-| `update_responsive_search_ad` | standard | Final URL, headlines, descriptions of a responsive search ad |
-| `update_asset_group_text_assets` | standard | Headlines, long headlines, descriptions, business name of a Performance Max asset group |
-| `set_search_themes` | standard | Add or remove search themes of a Performance Max asset group |
-| `set_brand_exclusions` | standard | Attach or detach brand exclusion lists of a Performance Max campaign |
-| `revert_change` | as original | Put the old value of one logged change back, if nobody changed it in the meantime |
+| Tool | What it does |
+|---|---|
+| `unlock_account`, `lock_account` | Allow changes in exactly one account, or stop them again |
+| `set_status` | Pause or enable keywords, ads, ad groups, campaigns and Performance Max asset groups |
+| `add_keywords` | Add keywords (exact, phrase, broad) to an ad group |
+| `add_negative_keywords` | Negative keywords on a campaign (incl. Performance Max), ad group, negative keyword list or the account-level list |
+| `remove_negative_keywords` | Remove negative keywords again, to undo mistakes |
+| `manage_negative_keyword_list` | Create a negative keyword list, attach it to a campaign or detach it |
+| `set_campaign_budget` | Daily budget of a campaign, asks a second time beyond the profile's limits |
+| `set_bidding_target` | Target CPA or target ROAS of the current strategy, asks a second time beyond the profile's limits; never switches strategies |
+| `set_keyword_bid` | Max CPC of keywords or ad groups with manual CPC bidding |
+| `set_bidding_strategy` | ⚠ Switch the bid strategy: Maximize conversions (opt. target CPA), Maximize conversion value (opt. target ROAS), Maximize clicks (opt. max CPC), Manual CPC, Target impression share. Performance Max: the two Maximize conversion strategies |
+| `manage_portfolio_bidding_strategy` | ⚠ Portfolio bid strategies shared by several Search campaigns, each keeping its own budget: create, assign, unassign, update targets, remove unused ones |
+| `set_conversion_action_status` | ⚠ Enable or remove conversion actions; warns when an action still had conversions in the last 90 days or a smart bidding campaign would lose its last primary action |
+| `set_conversion_action_settings` | ⚠ Primary or secondary, value, counting, conversion windows, minimum call length |
+| `set_device_bid_adjustment` | Bid adjustment per device, -100% to +900% |
+| `set_ad_schedule_bid_adjustment` | Bid adjustment per time window (ad schedule) |
+| `set_location_targeting` | Add, exclude or remove locations (by ID or name), presence or interest; warns before a campaign would run worldwide |
+| `set_language_targeting` | Add or remove target languages (by ID, code or name) |
+| `set_network_settings` | Search partners and Display network on or off (Search campaigns only) |
+| `update_responsive_search_ad` | Final URL, headlines, descriptions of a responsive search ad |
+| `update_asset_group_text_assets` | Headlines, long headlines, descriptions, business name of a Performance Max asset group |
+| `set_search_themes` | Add or remove search themes of a Performance Max asset group |
+| `set_brand_exclusions` | Attach or detach brand exclusion lists of a Performance Max campaign |
+| `revert_change` | Put the old value of one logged change back, if nobody changed it in the meantime |
 
 Details on conversion actions, including what the API allows per type: [docs/conversions.md](docs/conversions.md).
 
 ## Guardrails
 
 1. **Dry run by default.** A write tool first only validates with Google and returns every change with old and new value plus a `confirm_token`. It executes only when called again with `confirm=true` and that token. The token is valid for 15 minutes and no longer fits if the arguments or the account changed in between.
-2. **Access level per account,** modelled on Google Ads' own: `read_only` (reading and reports), `standard` (the daily work), `full` (also bid strategies, portfolios and conversion actions). Accounts not listed are read only. Claude cannot change the levels; only the profile file can.
-3. **One profile per login.** Chosen at startup. Every response names profile and customer ID.
-4. **No deleting of campaigns, ad groups, ads or keywords,** only pause and enable. Removing works for things you can add back (negative keywords, locations, languages, search themes, list links, replaced text assets). The one final removal: conversion actions without data, at level `full`. No billing, users or account settings.
-5. **Budget limits.** Campaign budgets only up to `max_daily_budget` and at most `max_budget_change_percent` per step (default 50%), set in the profile. No shared budgets.
+2. **Every account is unlocked on its own.** At first Claude can only read. Before the first change in an account it asks you, naming the account, and remembers your yes (`unlock_account`; `lock_account` takes it back). A manager account cannot be unlocked and never opens its clients. In an unlocked account, Google decides: every dry run is checked by Google with your login, so a read-only login stays read only. Want to rule an account out for good? Set it to `read_only` in the profile; the chat cannot lift that.
+3. **One profile per login.** Chosen at startup. Every response names profile and customer ID, every change also the account name.
+4. **No deleting of campaigns, ad groups, ads or keywords,** only pause and enable. Removing works for things you can add back (negative keywords, locations, languages, search themes, list links, replaced text assets). The one final removal: conversion actions, after a second confirmation. No billing, users or account settings.
+5. **A second confirmation for risky changes.** Budgets above `max_daily_budget` or more than `max_budget_change_percent` per step (default 50%), bids and targets beyond the profile's limits, every bid strategy switch and every change to conversion actions: the dry run returns `critical_warnings`, and nothing runs without `confirm_critical=true` on top of the normal confirmation. Shared budgets are never changed.
 6. **Change log.** Every executed change goes to `logs/changes.jsonl` with a unique `change_id`, time, profile, account, tool, object type and ID, name, old and new value.
 7. **Partial failures are reported.** Where several items go in one call (e.g. negative keywords), good ones go through and each failing one is named with Google's error code and a short explanation.
 8. **Undo.** `revert_change` puts the old value back after a dry run, and refuses if someone changed the value since.
@@ -93,11 +94,9 @@ auth:                                # filled in by: uv run ads-pilot-login <nam
   refresh_token: ""
 login_customer_id: ""                # manager account (MCC) ID, or "" if none
 default_customer_id: "123-456-7890"  # account used when none is named
-accounts:                            # access level per account; all others are read only
-  "123-456-7890": standard           # read_only, standard or full
 ```
 
-Older profiles with `allowed_customer_ids` keep working: those accounts count as `full`.
+You do not list the accounts Claude may change: you unlock them in the chat, and ads-pilot remembers them in `profiles/<name>.access.json`. Older profiles keep working: accounts listed under `accounts` (`standard`, `full`) or `allowed_customer_ids` count as unlocked.
 
 Profile files stay on your machine. `profiles/*` is ignored by git, except the example.
 
@@ -135,6 +134,10 @@ Restart Claude Desktop. Then ask for example: *"Show my ads-pilot profile"* or *
 
 Claude Code: `claude mcp add ads-pilot-acme -e ADS_PILOT_PROFILE=acme -- uv --directory /full/path/to/ads-pilot-mcp run ads-pilot-mcp`
 
+## Run it as a server
+
+With an HTTPS address, for claude.ai, the mobile app and colleagues: [docs/server.md](docs/server.md) (Cloudflare or a VPS with Docker).
+
 ## Landing page
 
 `site/` is the page at https://tbx.github.io/ads-pilot-mcp/, published by `.github/workflows/pages.yml` on every push that touches `site/`. After changing the hero headline, render the share image again:
@@ -156,8 +159,10 @@ uv run python scripts/og/render.py
 |---|---|
 | `CLOUD_PROJECT_NOT_APPROVED_FOR_PRODUCTION` | Your Cloud project only has Test access. Profile step 1e: apply for Explorer. |
 | `The Google sign-in has expired or was revoked` | Run `uv run ads-pilot-login <profile>` again. |
-| `is read_only in profile` / `needs full` | Intended. Raise the account's level under `accounts` in the profile, then restart Claude Desktop. |
-| `USER_PERMISSION_DENIED` | The Google login has no (or read-only) access to that account, or a manager account is needed: set `login_customer_id`. |
+| `is locked` | Intended. Tell Claude to unlock this account, once. |
+| `is set to read_only` / `is limited to standard` | Set in your profile under `accounts`. Remove the line, restart Claude Desktop, then unlock the account in the chat. |
+| `ACTION_NOT_PERMITTED` | Your Google login may not do this in that account, e.g. because it only has read access. An admin can change that in Google Ads. |
+| `USER_PERMISSION_DENIED` | The Google login has no access to that account, or a manager account is needed: set `login_customer_id`. |
 
 ## Roadmap
 
@@ -166,11 +171,11 @@ uv run python scripts/og/render.py
 3. **Extend:** create Performance Max and other campaign types, image and video assets, keyword research
 4. **Accompany:** recurring checks and reports; Claude proposes, a human approves
 
-**Option at any stage: run it on your own server.** Today Claude Desktop starts ads-pilot on your Mac. Run on your own server over HTTPS with a sign-in, it can be added to Claude as a custom connector and used from claude.ai, the mobile app and by colleagues. Still self-hosted, still your own Google Cloud project, same guardrails.
+**On your Mac or on your own server.** As a server with HTTPS and Google sign-in, ads-pilot is a custom connector in Claude: usable from claude.ai, the mobile app and by colleagues. Still self-hosted, still your own Google Cloud project, same guardrails. Guide for Cloudflare and VPS: [docs/server.md](docs/server.md).
 
 ## Status
 
-Version 1.0. Tested against Google Ads API v26 (google-ads 35.1.0) and FastMCP 4.2.
+Version 1.1. Tested against Google Ads API v26 (google-ads 35.1.0) and FastMCP 4.2.
 
 ## License
 

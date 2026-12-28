@@ -30,6 +30,9 @@ class FakeAccount:
         self.fail_index = None  # simulate Google rejecting one operation
         self.linked = False
 
+    def account_info(self, customer_id, login_customer_id=None):
+        return {"name": "Fjord Coffee", "manager": False, "status": "ENABLED"}
+
     def client(self, login_customer_id=None):
         return self._client
 
@@ -143,8 +146,8 @@ def test_expired_token_is_refused(server, account, monkeypatch):
     assert all(v for v, *_ in account.mutations)
 
 
-def test_account_outside_allowlist_is_refused(server, account):
-    with pytest.raises(ToolError, match="read_only"):
+def test_account_not_unlocked_is_refused(server, account):
+    with pytest.raises(ToolError, match="is locked"):
         call(server, "add_negative_keywords", **ADD, customer_id="111-222-3333")
     assert account.mutations == []
 

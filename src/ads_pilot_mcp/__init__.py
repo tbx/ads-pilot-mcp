@@ -2,4 +2,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """ads-pilot-mcp: a careful MCP server for Google Ads."""
 
-__version__ = "0.1.0"
+__version__ = "1.1.0"

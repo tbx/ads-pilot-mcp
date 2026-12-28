@@ -31,6 +31,9 @@ class FakeAccount:
         self.other_asset_groups = False
         self.asset_group_status = "PAUSED"
 
+    def account_info(self, customer_id, login_customer_id=None):
+        return {"name": "Fjord Coffee", "manager": False, "status": "ENABLED"}
+
     def client(self, login_customer_id=None):
         return self._client
 
@@ -177,14 +180,14 @@ def test_token_is_invalid_when_account_changed_meanwhile(server, account):
 
 # ---- guardrails ------------------------------------------------------------
 
-def test_write_to_account_outside_allowlist_is_refused(server, account):
-    with pytest.raises(ToolError, match="read_only"):
+def test_write_to_account_not_unlocked_is_refused(server, account):
+    with pytest.raises(ToolError, match="is locked"):
         call(server, "set_status", **PAUSE, customer_id="111-222-3333")
     assert account.mutations == []
 
 
 def test_reading_other_accounts_still_works(server):
-    # run_gaql is not limited by the allowlist (FakeAccount answers the campaign query)
+    # run_gaql is not limited to unlocked accounts (FakeAccount answers the campaign query)
     result = call(server, "run_gaql", query="SELECT campaign.name FROM campaign WHERE campaign.id = 1",
                   customer_id="111-222-3333")
     assert result["customer_id"] == "111-222-3333"
@@ -307,18 +310,27 @@ def test_budget_dry_run_shows_old_and_new_in_currency(server, account):
     assert account.mutations == [(True, "CampaignBudgetService", 1)]
 
 
-def test_budget_above_profile_cap_is_refused(server, account):
-    with pytest.raises(ToolError, match="above this profile's max_daily_budget"):
-        call(server, "set_campaign_budget", campaign_id="555", daily_amount=150)
-    assert account.mutations == []
+def test_budget_beyond_the_limits_needs_extra_confirmation(server, account):
+    args = {"campaign_id": "555", "daily_amount": 150}
+    dry = call(server, "set_campaign_budget", **args)
+    text = " ".join(dry["critical_warnings"])
+    assert "above this profile's max_daily_budget" in text and "+275%" in text
+    assert "confirm_critical=true" in dry["next_step"]
+    go = {**args, "confirm": True, "confirm_token": dry["confirm_token"]}
+    with pytest.raises(ToolError, match="Nothing was changed.*max_daily_budget"):
+        call(server, "set_campaign_budget", **go)
+    assert all(validate_only for validate_only, *_ in account.mutations)
+    assert call(server, "set_campaign_budget", **go, confirm_critical=True)["mode"] == "executed"
 
 
-def test_budget_step_too_large_is_refused(server, account):
-    with pytest.raises(ToolError, match="at most 50%"):
-        call(server, "set_campaign_budget", campaign_id="555", daily_amount=90)
-    with pytest.raises(ToolError, match="at most 50%"):
-        call(server, "set_campaign_budget", campaign_id="555", daily_amount=10)
-    assert account.mutations == []
+def test_budget_cut_beyond_the_step_warns_and_small_step_does_not(server):
+    assert "-75%" in call(server, "set_campaign_budget", campaign_id="555", daily_amount=10)["critical_warnings"][0]
+    assert "critical_warnings" not in call(server, "set_campaign_budget", campaign_id="555", daily_amount=50)
+
+
+def test_confirm_critical_alone_does_not_execute(server, account):
+    out = call(server, "set_campaign_budget", campaign_id="555", daily_amount=150, confirm_critical=True)
+    assert out["mode"] == "dry_run" and all(validate_only for validate_only, *_ in account.mutations)
 
 
 def test_shared_budget_is_refused(server, account):
@@ -327,10 +339,11 @@ def test_shared_budget_is_refused(server, account):
         call(server, "set_campaign_budget", campaign_id="555", daily_amount=45)
 
 
-def test_budget_needs_a_cap_in_the_profile(account, tmp_path):
+def test_budget_works_without_a_cap_in_the_profile(account, tmp_path):
     profile = Profile("fjord", {"client_id": "x"}, default_customer_id=DEMO, allowed_customer_ids=frozenset({DEMO}))
-    with pytest.raises(ToolError, match="Budget changes are off"):
-        call(create_server(profile, account, log_folder=tmp_path), "set_campaign_budget", campaign_id="555", daily_amount=45)
+    server = create_server(profile, account, log_folder=tmp_path)
+    assert "critical_warnings" not in call(server, "set_campaign_budget", campaign_id="555", daily_amount=45)
+    assert call(server, "set_campaign_budget", campaign_id="555", daily_amount=90)["critical_warnings"]
 
 
 def test_budget_zero_is_refused(server):

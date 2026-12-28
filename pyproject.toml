@@ -1,7 +1,7 @@
 [project]
 name = "ads-pilot-mcp"
-version = "1.0.0"
-description = "MCP server for Google Ads with dry runs, an account allowlist and a change log"
+version = "1.1.0"
+description = "MCP server for Google Ads with dry runs, accounts unlocked one by one and a change log"
 readme = "README.md"
 license = "AGPL-3.0-only"
 license-files = ["LICENSE"]
@@ -21,6 +21,7 @@ Homepage = "https://github.com/tbx/ads-pilot-mcp"
 ads-pilot-mcp = "ads_pilot_mcp.server:main"
 ads-pilot-check = "ads_pilot_mcp.check:main"
 ads-pilot-login = "ads_pilot_mcp.login:main"
+ads-pilot-serve = "ads_pilot_mcp.web:main"
 
 [build-system]
 requires = ["uv_build>=0.13.9,<0.14.0"]
