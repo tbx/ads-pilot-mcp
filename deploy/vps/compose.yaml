@@ -1,0 +1,21 @@
+# ads-pilot on your own Linux server (any VPS with Docker). Caddy gets and renews the HTTPS certificate by itself.
+# Guide: docs/server.md. Start: docker compose up -d --build
+services:
+  ads-pilot:
+    build: ../..
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ADS_PILOT_PUBLIC_URL: https://${DOMAIN:?set DOMAIN in .env}
+    volumes: ["data:/data"]
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN} --to ads-pilot:8080
+    ports: ["80:80", "443:443"]
+    volumes: ["certificates:/data"]
+
+volumes:
+  data:
+  certificates:

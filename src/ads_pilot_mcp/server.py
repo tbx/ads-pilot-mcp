@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.server.auth import AuthProvider
 from pydantic import BaseModel
 
 from . import bidding, conversions, negatives, pmax, portfolio, reports, revert, targeting, writes
@@ -84,11 +85,12 @@ def setup_logging() -> None:
 
 
 def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | None = None,
-                  access: Access | None = None) -> FastMCP:
+                  access: Access | None = None, writer: Writer | None = None, auth: AuthProvider | None = None) -> FastMCP:
+    """access, writer and auth are given by the server version (web.py)."""
     ads = ads or Ads(profile)
     access = access or Access(profile)
-    writer = Writer(profile, ads, log_folder or log_dir(), access)
-    mcp = FastMCP("ads-pilot", instructions=INSTRUCTIONS)
+    writer = writer or Writer(profile, ads, log_folder or log_dir(), access)
+    mcp = FastMCP("ads-pilot", instructions=INSTRUCTIONS, auth=auth)
 
     def where(customer_id: str | None, login_customer_id: str | None = None) -> dict[str, Any]:
         info: dict[str, Any] = {"profile": profile.name, "customer_id": format_customer_id(customer_id) if customer_id else None}

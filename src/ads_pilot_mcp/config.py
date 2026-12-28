@@ -121,12 +121,18 @@ def load_profile(name: str | None = None) -> Profile:
         raise ConfigError(f"Profile file not found: {path}")
 
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not data.get("auth"):
+        raise ConfigError(f"Section 'auth' is missing or empty in {path.name}.")
+    return profile_from_dict(name, data, path.name)
+
+
+def profile_from_dict(name: str, data: dict, source: str) -> Profile:
+    """Check the values of a profile. source names their origin in error messages. The server has no 'auth'
+    section: there everyone signs in with their own Google account."""
     auth = data.get("auth") or {}
     unknown = set(auth) - AUTH_KEYS
     if unknown:
-        raise ConfigError(f"Unknown keys under 'auth' in {path.name}: {', '.join(sorted(unknown))}")
-    if not auth:
-        raise ConfigError(f"Section 'auth' is missing or empty in {path.name}.")
+        raise ConfigError(f"Unknown keys under 'auth' in {source}: {', '.join(sorted(unknown))}")
 
     def optional_id(key: str) -> str | None:
         value = data.get(key)
@@ -139,9 +145,9 @@ def load_profile(name: str | None = None) -> Profile:
         try:
             number = float(value)
         except (TypeError, ValueError):
-            raise ConfigError(f"{key} in {path.name} must be a number, got '{value}'.")
+            raise ConfigError(f"{key} in {source} must be a number, got '{value}'.")
         if number <= 0:
-            raise ConfigError(f"{key} in {path.name} must be greater than 0.")
+            raise ConfigError(f"{key} in {source} must be greater than 0.")
         return number
 
     def optional_bool(key: str, default: bool) -> bool:
@@ -149,22 +155,22 @@ def load_profile(name: str | None = None) -> Profile:
         if value is None or value == "":
             return default
         if not isinstance(value, bool):
-            raise ConfigError(f"{key} in {path.name} must be true or false, got '{value}'.")
+            raise ConfigError(f"{key} in {source} must be true or false, got '{value}'.")
         return value
 
     levels: dict[str, str] = {}
     accounts = data.get("accounts") or {}
     if not isinstance(accounts, dict):
-        raise ConfigError(f"accounts in {path.name} must map account IDs to a level, e.g. \"123-456-7890\": standard.")
+        raise ConfigError(f"accounts in {source} must map account IDs to a level, e.g. \"123-456-7890\": standard.")
     for key, level in accounts.items():
         level = str(level or "").strip().lower()
         if level not in LEVELS:
-            raise ConfigError(f"Level of account {key} in {path.name} must be one of {', '.join(LEVELS)}, got '{level}'.")
+            raise ConfigError(f"Level of account {key} in {source} must be one of {', '.join(LEVELS)}, got '{level}'.")
         levels[normalize_customer_id(key)] = level
 
     strategies = data.get("allowed_bidding_strategies")
     if strategies not in (None, "") and not isinstance(strategies, list):
-        raise ConfigError(f"allowed_bidding_strategies in {path.name} must be a list, e.g. [MAXIMIZE_CONVERSIONS].")
+        raise ConfigError(f"allowed_bidding_strategies in {source} must be a list, e.g. [MAXIMIZE_CONVERSIONS].")
 
     return Profile(
         name=name,
