@@ -1,0 +1,184 @@
+// Copyright (C) 2026 Tobias Leingruber
+// SPDX-License-Identifier: AGPL-3.0-only
+// Claude --https--> this Worker --> one Durable Object per server: sign-in, tools and an encrypted database
+//
+//   /mcp            the operator's own server
+//   /c/<name>/mcp   one customer's server: own database, own keys, own Google Cloud project
+//   /admin          add, block and remove customers (only with ADMIN_TOKEN)
+//   /setup/<name>   where a customer enters their Google login, with a one-time link
+
+import { DurableObject } from "cloudflare:workers";
+import { deriveSecret, randomCode, Sealer, sha256 } from "./crypto.ts";
+import { admin, type CustomerLogin, directoryOf, serverOf, setup } from "./customers.ts";
+import { Server, type ServerSettings } from "./server.ts";
+
+/** Bindings and secrets, set by deploy.ts */
+export interface Env {
+  SERVER: DurableObjectNamespace<AdsPilot>;
+  DIRECTORY: DurableObjectNamespace<Directory>;
+  SIGN_IN_LIMIT: RateLimit;
+  JURISDICTION?: DurableObjectJurisdiction; // not available on your own computer
+  ENCRYPTION_SECRET: string;
+  GOOGLE_CLIENT_ID?: string; // empty: no own server, only customers
+  GOOGLE_CLIENT_SECRET?: string;
+  ALLOWED_USERS?: string;
+  SETTINGS?: string; // JSON
+  ADMIN_TOKEN?: string; // empty: no customers
+  PUBLIC_URL?: string; // empty: the workers.dev address
+}
+
+const SIGN_IN_PATHS = ["/register", "/authorize", "/consent", "/auth/callback", "/token", "/revoke"];
+const DISCOVERY = /^(\/\.well-known\/(?:oauth-authorization-server|oauth-protected-resource))(?:\/c\/([a-z0-9-]+))?(?:\/mcp)?$/;
+const LINK_DAYS = 14;
+
+const text = (body: string, status = 200) => new Response(body, { status });
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const origin = env.PUBLIC_URL || url.origin;
+    if (url.origin !== origin) return text(`This server moved to ${origin}\n`, 404);
+    if (url.pathname === "/") return text("ads-pilot is running.\n");
+
+    const page = url.pathname === "/admin" || url.pathname.startsWith("/admin/") ? admin : url.pathname.startsWith("/setup/") ? setup : null;
+    if (page) return !env.ADMIN_TOKEN ? text("Not found\n", 404) : (await tooMany(request, env)) ?? page(request, env, origin);
+
+    const [name, path] = splitPath(url.pathname);
+    if (!path) return text("Not found\n", 404);
+    if (SIGN_IN_PATHS.includes(path)) {
+      const refused = await tooMany(request, env);
+      if (refused) return refused;
+    }
+    const exists = name === null ? env.GOOGLE_CLIENT_ID : env.ADMIN_TOKEN && (await directoryOf(env).has(name));
+    if (!exists) return text("Not found\n", 404);
+    return serverOf(env, name).handle(request, path, name === null ? origin : `${origin}/c/${name}`, name);
+  },
+} satisfies ExportedHandler<Env>;
+
+/** Which server (null: the operator's own), and the path without its name. In discovery paths the name comes last (RFC 8414). */
+function splitPath(pathname: string): [string | null, string | null] {
+  const discovery = DISCOVERY.exec(pathname);
+  if (discovery) return [discovery[2] ?? null, discovery[1]];
+  const [, name = null, path] = /^(?:\/c\/([a-z0-9-]+))?(\/.*)$/.exec(pathname) ?? [];
+  return [name, path === "/mcp" || SIGN_IN_PATHS.includes(path) ? path : null];
+}
+
+async function tooMany(request: Request, env: Env): Promise<Response | null> {
+  const { success } = await env.SIGN_IN_LIMIT.limit({ key: request.headers.get("cf-connecting-ip") ?? "unknown" });
+  return success ? null : text("Too many requests\n", 429);
+}
+
+/** What is stored about a customer. The Google login in it is encrypted. */
+interface CustomerRecord {
+  name: string;
+  /** Its own part of all keys. Deleted with the customer, and then nothing of theirs can be decrypted. */
+  salt: string;
+  blocked: boolean;
+  users?: string[];
+  login?: string;
+  codeHash?: string;
+  codeExpires?: number;
+}
+
+/** One ads-pilot server with its own database */
+export class AdsPilot extends DurableObject<Env> {
+  /** Kept while this object is awake. Reset when something about the customer changes. */
+  #server: Promise<Server | null> | null = null;
+
+  /** customer: name, or null for the operator's own server */
+  async handle(request: Request, path: string, publicUrl: string, customer: string | null): Promise<Response> {
+    this.#server ??= this.#start(publicUrl, customer);
+    let server;
+    try {
+      server = await this.#server;
+    } catch (error) {
+      this.#server = null;
+      console.error("Cannot start:", error instanceof Error ? error.message : error);
+      return text("This server is not set up correctly. See the log.\n", 500);
+    }
+    return server ? server.handle(path, request) : text("This server is not set up or is blocked.\n", 403);
+  }
+
+  async #start(publicUrl: string, customer: string | null): Promise<Server | null> {
+    const settings = customer ? await this.#customerSettings() : {
+      name: "server", clientId: this.env.GOOGLE_CLIENT_ID!, clientSecret: this.env.GOOGLE_CLIENT_SECRET!, salt: "server",
+      users: (this.env.ALLOWED_USERS ?? "").toLowerCase().split(",").map((user) => user.trim()).filter(Boolean),
+      options: JSON.parse(this.env.SETTINGS || "{}"),
+    };
+    return settings && Server.create({ ...settings, publicUrl, secret: this.env.ENCRYPTION_SECRET }, this.ctx.storage);
+  }
+
+  // ---- customers ----
+
+  #record = () => this.ctx.storage.get<CustomerRecord>("customer");
+
+  async #save(record: CustomerRecord): Promise<void> {
+    await this.ctx.storage.put("customer", record);
+    this.#server = null;
+  }
+
+  #loginSealer = async (salt: string) => new Sealer(await deriveSecret(this.env.ENCRYPTION_SECRET, salt, "login"));
+
+  /** A new one-time link. The first one also creates the customer's keys. */
+  async newLink(name: string): Promise<string> {
+    const code = randomCode();
+    const record = (await this.#record()) ?? { name, salt: randomCode(), blocked: false };
+    await this.#save({ ...record, codeHash: await sha256(code), codeExpires: Date.now() + LINK_DAYS * 864e5 });
+    return code;
+  }
+
+  async checkCode(code: string): Promise<boolean> {
+    const record = await this.#record();
+    return record?.codeHash !== undefined && record.codeExpires! > Date.now() && (await sha256(code)) === record.codeHash;
+  }
+
+  async saveLogin(code: string, login: CustomerLogin): Promise<boolean> {
+    if (!(await this.checkCode(code))) return false;
+    const { codeHash: _, codeExpires: __, ...record } = (await this.#record())!;
+    await this.#save({ ...record, login: await (await this.#loginSealer(record.salt)).seal(login), users: login.users });
+    return true;
+  }
+
+  async #customerSettings(): Promise<Omit<ServerSettings, "publicUrl" | "secret"> | null> {
+    const record = await this.#record();
+    if (!record?.login || record.blocked) return null;
+    const { maxDailyBudget, ...login } = await (await this.#loginSealer(record.salt)).open<CustomerLogin>(record.login);
+    return { ...login, name: record.name, salt: record.salt, options: { max_daily_budget: maxDailyBudget } };
+  }
+
+  async setBlocked(blocked: boolean): Promise<void> {
+    const record = await this.#record();
+    if (record) await this.#save({ ...record, blocked });
+  }
+
+  async info(): Promise<{ status: string; users: string[] }> {
+    const record = await this.#record();
+    return { status: record?.blocked ? "blocked" : record?.login ? "active" : "waiting", users: record?.users ?? [] };
+  }
+
+  /** Deletes sign-ins, unlocked accounts, change log and keys. Cannot be undone. */
+  async erase(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+    this.#server = null;
+  }
+}
+
+/** The list of customer names. Everything else is with the customer's own server. */
+export class Directory extends DurableObject<Env> {
+  async has(name: string): Promise<boolean> {
+    return (await this.ctx.storage.get(`customer:${name}`)) !== undefined;
+  }
+
+  async list(): Promise<{ name: string; created: string }[]> {
+    const entries = await this.ctx.storage.list<{ created: string }>({ prefix: "customer:" });
+    return [...entries].map(([key, value]) => ({ name: key.slice("customer:".length), ...value }));
+  }
+
+  async add(name: string): Promise<void> {
+    await this.ctx.storage.put(`customer:${name}`, { created: new Date().toISOString() });
+  }
+
+  async remove(name: string): Promise<void> {
+    await this.ctx.storage.delete(`customer:${name}`);
+  }
+}

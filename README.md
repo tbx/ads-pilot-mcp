@@ -136,7 +136,7 @@ Claude Code: `claude mcp add ads-pilot-acme -e ADS_PILOT_PROFILE=acme -- uv --di
 
 ## Run it as a server
 
-With an HTTPS address, for claude.ai, the mobile app and colleagues: [docs/server.md](docs/server.md) (Cloudflare or a VPS with Docker).
+With an HTTPS address, for claude.ai, the mobile app and colleagues: [docs/server.md](docs/server.md) (Cloudflare, free plan is enough, or a VPS with Docker).
 
 ## Landing page
 
