@@ -12,6 +12,7 @@ from google.auth.credentials import AnonymousCredentials
 from google.ads.googleads.errors import GoogleAdsException
 
 from ads_pilot_mcp.ads import ads_errors, AdsError, _value_at
+from ads_pilot_mcp.access import Access
 from ads_pilot_mcp.config import ConfigError, load_profile, normalize_customer_id
 from ads_pilot_mcp.server import create_server
 
@@ -69,8 +70,8 @@ def test_profile_loads(profile):
     assert profile.name == "test"
     assert profile.default_customer_id == "1234567890"
     assert profile.login_customer_id is None
-    assert profile.is_write_allowed("123-456-7890")
-    assert not profile.is_write_allowed("111-111-1111")
+    assert Access(profile).is_write_allowed("123-456-7890")
+    assert not Access(profile).is_write_allowed("111-111-1111")
 
 
 def test_missing_profile_env(monkeypatch):
@@ -134,7 +135,7 @@ def test_tools_are_registered(profile):
         async with Client(create_server(profile, FakeAds())) as client:
             return {t.name for t in await client.list_tools()}
     assert asyncio.run(names()) == {
-        "show_profile", "list_accounts", "run_gaql", "recent_changes",
+        "show_profile", "list_accounts", "unlock_account", "lock_account", "run_gaql", "recent_changes",
         "set_status", "add_keywords", "set_device_bid_adjustment",
         "set_ad_schedule_bid_adjustment", "update_responsive_search_ad", "set_campaign_budget",
         "add_negative_keywords", "remove_negative_keywords", "manage_negative_keyword_list",
