@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //
 // Deploys or updates one ads-pilot server in one Cloudflare account. Same command for both.
-// Used by .github/workflows/deploy-server.yml, or by hand (needs Docker): npm ci && npm run deploy
+// Used by .github/workflows/server.yml, or by hand (needs Docker): npm ci && npm run deploy
 //
 // Environment variables:
 //   CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_API_TOKEN   where to deploy (read by wrangler)
