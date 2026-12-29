@@ -71,6 +71,7 @@ function replay(recorded: Asked[]): { ads: GoogleAds; open: Asked[]; problems: s
     currency: async (cid, login) => answer("currency", cid, login),
     accountInfo: async (cid, login) => answer("account_info", cid, login),
     suggestGeoTargets: async (names, country) => answer("suggest_geo_targets", names, country),
+    keywordIdeas: async () => assert.fail("only on the server, never recorded"),
   };
   return { ads, open, problems };
 }
