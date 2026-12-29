@@ -59,7 +59,7 @@ In your copy of this repository: **Settings** > **Environments** > **New environ
 | Secret (optional) | `ADMIN_TOKEN` | turns on [customers](#customers-on-your-server) |
 | Variable (optional) | `SIGNUP` | turns on the [sign-up](#sign-up-for-your-service) |
 | Secret (optional) | `NOTIFY_URL` | webhook of Google Chat or Slack, told about new [sign-ups](#sign-up-for-your-service) |
-| Variable (optional) | `MAIL_URL` | turns on [emails](#weekly-report-and-warnings-by-email): address of the script that sends them, needs `PUBLIC_DOMAIN` |
+| Variable (optional) | `MAIL_URL` | turns on [emails](#reports-and-warnings-by-email): address of the script that sends them, needs `PUBLIC_DOMAIN` |
 | Variable (optional) | `PUBLIC_DOMAIN` | own subdomain, e.g. `ads.example.com` |
 
 **Actions** > **Server** > **Run workflow**. It tests and deploys the server. Run it again to install an update or after changing a value. Unlocked accounts, change log and sign-ins stay.
@@ -109,11 +109,14 @@ Update: `git pull && docker compose up -d --build`. Back up the volume `data` an
 - **Sign-ins only go to Claude:** claude.ai, claude.com and Claude Code on your own computer.
 - **Stop access at once:** remove the app at <https://myaccount.google.com/connections>.
 
-## Weekly report and warnings by email
+## Reports and warnings by email
 
-On Cloudflare only. Everyone signed in can turn them on per account, in the chat: *"Send me a weekly report and warnings for account 123-456-7890"*.
+On Cloudflare only. Everyone signed in can turn them on per account, in the chat: *"Send me a weekly report, a monthly report and warnings for account 123-456-7890"*.
 
 - **Weekly report:** Mondays after 7:00 in the account's time zone. Cost, clicks, inquiries and cost per inquiry against the week before, all campaigns, what stands out, every single inquiry with its search term, and below what does not count as an inquiry.
+- **Monthly report, for clients:** on the 3rd of every month after 7:00. What was changed per campaign, what the numbers did before and after, and the month against the month before. For another month: *"Send me the monthly report for 2026-11"*.
+  - **Changes** come from the change log and from Google's own change history, so work done in Google Ads or with other tools is listed too. Google shows only 30 days of it. With the monthly report turned on, the server keeps the first half of each month in time; if something is still missing, the report says from which day on.
+  - **Effects** are only described as far as the numbers go. Whole weeks (1 to 4) before the first change are compared with equally many at the end of the month. "Clearly more" needs at least 10 inquiries and a difference of more than chance (about 95%). It never says that a change was the cause.
 - **What counts as an inquiry:** the primary conversion actions, or the ones you name: *"Only the contact form and calls count as inquiries"*.
 - **Warnings:** a daily check after 8:00, with an email only if yesterday's cost was more than 50% (and at least 10 in the account currency) above the usual, if the ads stopped, or if inquiries fell to half or less in the last 7 days (only with 4 or more in a usual week). Usual means the 4 weeks before.
 - **They only go to the person who turned them on,** at the address they signed in with. For a client, forward the report; `show_search_terms: false` leaves the search terms out.
@@ -156,7 +159,7 @@ privacy: https://example.com/privacy
 ```
 
 - **See who signed up:** open `/signup` and sign in with an address from `ALLOWED_USERS`. You then get the list instead of an account, and can mark people as contacted or delete them.
-- **Get told:** create an incoming webhook in Google Chat or Slack and add its address as secret `NOTIFY_URL`. The message only says that someone signed up, without their name. With [emails](#weekly-report-and-warnings-by-email) turned on, you also get one with name and address.
+- **Get told:** create an incoming webhook in Google Chat or Slack and add its address as secret `NOTIFY_URL`. The message only says that someone signed up, without their name. With [emails](#reports-and-warnings-by-email) turned on, you also get one with name and address.
 - **Google:** the same client as in step 2 is used, with the same redirect URI. Under **Audience** the app must be **External** and **In production**, otherwise only people of your organization or test users can sign up.
 - **Privacy:** names, email addresses and what people enter are stored encrypted. People can delete their account themselves. Mention the sign-up in your privacy policy.
 
