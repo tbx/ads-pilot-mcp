@@ -6,17 +6,20 @@ import { ACCESS, type Access } from "./access.ts";
 import { AdsError, API_VERSION, type GoogleAds } from "./ads.ts";
 import type { Click } from "./approval.ts";
 import { planSearchCampaign } from "./build.ts";
+import { planPmaxCampaign } from "./build-pmax.ts";
 import { planBiddingTarget, planKeywordBid } from "./bidding.ts";
 import { ACCOUNT_LIMITS, formatId, normalizeId, type Profile, Refused } from "./config.ts";
 import * as conversions from "./conversions.ts";
 import type { Emails } from "./emails.ts";
 import type { ChangeLog, Confirmation, Plan, Writer } from "./engine.ts";
+import { createUploadLink, listImages } from "./images.ts";
 import { planNegativeKeywordList, planNegativeKeywords } from "./negatives.ts";
 import { planBrandExclusions, planSearchThemes, planTextAssets } from "./pmax.ts";
 import * as portfolio from "./portfolio.ts";
 import * as reports from "./reports.ts";
 import { planRevert } from "./revert.ts";
-import { LOCATIONS, planBiddingStrategy, STRATEGIES, type Values } from "./strategy.ts";
+import { CONVERSION_STRATEGIES, LOCATIONS, planBiddingStrategy, STRATEGIES, type Values } from "./strategy.ts";
+import type { Store } from "./store.ts";
 import { planLanguageTargeting, planLocationTargeting, planNetworkSettings } from "./targeting.ts";
 import { DAYS, planAddKeywords, planCampaignBudget, planDeviceBid, planScheduleBid, planSetStatus, planUpdateRsa } from "./writes.ts";
 
@@ -58,7 +61,7 @@ const HOW_TO_CONFIRM_CRITICAL = `First call = dry run. Its next_step says how th
 const MAX_ROWS = 1000;
 
 /** What the tools work with during one request */
-export interface Context { profile: Profile; ads: GoogleAds; access: Access; writer: Writer; log: ChangeLog; person?: { user: string; email: string }; emails?: Emails | null; click?: Click }
+export interface Context { profile: Profile; ads: GoogleAds; access: Access; writer: Writer; log: ChangeLog; person?: { user: string; email: string }; emails?: Emails | null; uploads?: { store: Store; publicUrl: string }; click?: Click }
 /** Checked arguments: every one is there, the ones not given as their default */
 type Args = Record<string, any>;
 type Result = Record<string, unknown>;
@@ -81,6 +84,9 @@ const keywordsOrPhrase = listOf({ type: "object", properties: { text, match_type
 /** One ad group of a new campaign, with its keywords and one ad */
 const adGroup = { type: "object", additionalProperties: false, required: ["name", "keywords", "final_url", "headlines", "descriptions"],
   properties: { name: text, keywords: keywordsOrPhrase, final_url: text, headlines: texts, descriptions: texts, path1: text, path2: text, max_cpc: number } };
+/** One asset group of a new Performance Max campaign */
+const assetGroup = { type: "object", additionalProperties: false, required: ["name", "final_url", "headlines", "long_headlines", "descriptions", "image_ids"],
+  properties: { name: text, final_url: text, headlines: texts, long_headlines: texts, descriptions: texts, image_ids: texts, youtube_videos: texts, search_themes: texts, path1: text, path2: text } };
 const optional = (param: Param, fallback?: unknown): Param => ({ ...param, optional: true, ...(fallback === undefined ? {} : { default: fallback }) });
 
 const ACCOUNT = { customer_id: optional(text), login_customer_id: optional(text) };
@@ -219,6 +225,13 @@ async function emailReports(ctx: Context, a: Args): Promise<Result> {
     weekly: a.weekly_report, alerts: a.warnings, lang: a.language, leads: a.counts_as_inquiry, searchTerms: a.show_search_terms, sendNow: a.send_report_now })) };
 }
 
+async function uploadImages(ctx: Context, a: Args): Promise<Result> {
+  if (!ctx.uploads || !ctx.person) throw new Refused("Uploading images only works on the server.");
+  const [cid, login] = accountOf(ctx, a);
+  const { name } = await ctx.ads.accountInfo(cid, login);
+  return { ...where(ctx, cid, login), ...(await createUploadLink(ctx.uploads.store, ctx.uploads.publicUrl, ctx.person, cid, login, name, ctx.access, a.language)) };
+}
+
 // ---- the list ---------------------------------------------------------------------------------------------------
 
 export interface Tool {
@@ -331,6 +344,12 @@ export const TOOLS: Tool[] = [
     { ...ACCOUNT },
     (ctx, a) => report(ctx, a, (cid, login) => portfolio.listBiddingStrategies(ctx.ads, cid, login))),
 
+  read("list_images", `List the images of an account, newest first: ID, name, size and what each can be used as in a Performance Max
+    campaign. Use it to find image_ids and logo_ids for create_performance_max_campaign, and after upload_images.
+    name_contains: only images with this text in their name.`,
+    { name_contains: optional(text), limit: optional(integer, 50), ...ACCOUNT },
+    (ctx, a) => report(ctx, a, (cid, login) => listImages(ctx.ads, cid, login, a.name_contains, Math.max(1, Math.min(a.limit, 200))))),
+
   read("recent_changes", `Show the latest changes executed by this server (from logs/changes.jsonl), newest first,
     with time, profile, account, object, old and new value. Useful to report or undo by hand.`,
     { limit: optional(integer, 20) },
@@ -374,6 +393,14 @@ export const TOOLS: Tool[] = [
       language: optional(oneOf("de", "en")), counts_as_inquiry: optional(texts), show_search_terms: optional(flag), send_report_now: optional(flag, false) },
     annotations: WRITE, run: emailReports },
 
+  { name: "upload_images", description: `Get a link where the user adds photos and a logo to their Google Ads account, from a phone or computer.
+    Use it whenever images for ads are needed: pictures attached in the chat cannot be passed on, so do not try.
+    The page crops every photo to Google's formats and uploads it only when the user taps the button there. The
+    link is for exactly one unlocked account and valid for 60 minutes. Uploaded images appear in no ad until a
+    campaign uses them. Afterwards, list_images shows their IDs. language: language of the page.
+    Videos do not go here: they have to be on YouTube, then their link is enough.`,
+    params: { language: optional(oneOf("de", "en"), "de"), ...ACCOUNT }, annotations: { ...WRITE, idempotentHint: false }, run: uploadImages },
+
   change("set_status", `Pause or enable keywords, ads, ad groups, campaigns or Performance Max asset groups (max 50 per call).
     There is no delete. ID formats: keyword "adGroupId~criterionId", ad "adGroupId~adId", ad_group "adGroupId",
     campaign "campaignId", asset_group "assetGroupId". Campaigns only if the profile allows it
@@ -407,6 +434,37 @@ export const TOOLS: Tool[] = [
       name: a.name, budget: a.daily_budget, politicalAds: a.contains_eu_political_ads, strategy: a.strategy, values: bidValues(a), locations: a.locations,
       excluded: a.exclude_locations ?? [], countryCode: a.country_code, locationType: a.location_type, languages: a.languages ?? [],
       searchPartners: a.search_partners, negatives: a.negative_keywords ?? [], adGroups: a.ad_groups }, ctx.profile), { critical: true, repeatable: false }),
+
+  change("create_performance_max_campaign", `Create a complete Performance Max campaign: budget, bid strategy, locations, languages, negative keywords,
+    business name, logo and 1 to 5 asset groups with texts, images, videos and search themes. All of it is created
+    in one step, or nothing. The campaign always starts PAUSED; only enabling it later (set_status) starts ads and costs.
+    Before the dry run, make sure the user has decided these, and ask instead of guessing: landing page,
+    daily_budget (account currency), locations, contains_eu_political_ads (a legal declaration to Google), and images.
+    Images: list_images shows what the account has, upload_images lets the user add their own. Show the user which
+    ones you chose. Write texts only from what the user or the landing page says; never invent prices, offers or claims.
+    strategy: MAXIMIZE_CONVERSIONS (optional target_cpa) or MAXIMIZE_CONVERSION_VALUE (optional target_roas_percent).
+    business_name: max 25 characters. logo_ids: 1 to 5, at least one square. locations / exclude_locations: names or
+    geo target IDs; at least one location. languages: ID, code ("de") or English name; without any, all languages.
+    Per asset group: headlines (3 to 15, max 30 characters each), long_headlines (1 to 5, max 90), descriptions (2 to 5,
+    max 90, one of them max 60), image_ids (at least one landscape 1.91:1 and one square, better also portrait 4:5),
+    optional youtube_videos (links, at least 10 seconds long), search_themes (what customers search for, up to 50,
+    max 80 characters each), display path path1 / path2 (max 15 each).
+    automatic_assets: Google may write own texts and change images and videos; final_url_expansion: Google may
+    also choose other pages of the website, with own texts. Both are off unless the user wants them.
+    The dry run returns critical_warnings when the budget, the total with all active campaigns or target_cpa is
+    above the account's limits, or when the account has no active primary conversion action.`,
+    {
+      name: text, daily_budget: number, contains_eu_political_ads: flag, strategy: oneOf(...CONVERSION_STRATEGIES), locations: texts,
+      business_name: text, logo_ids: texts, asset_groups: listOf(assetGroup), languages: optional(texts), exclude_locations: optional(texts), country_code: optional(text),
+      location_type: optional(oneOf("PRESENCE", "PRESENCE_OR_INTEREST"), "PRESENCE"), negative_keywords: optional(keywords),
+      target_cpa: optional(number), target_roas_percent: optional(number), automatic_assets: optional(flag, false), final_url_expansion: optional(flag, false),
+    },
+    (ctx, a, cid, login) => planPmaxCampaign(ctx.ads, cid, login, {
+      name: a.name, budget: a.daily_budget, politicalAds: a.contains_eu_political_ads, strategy: a.strategy,
+      values: { targetCpa: a.target_cpa, targetRoas: a.target_roas_percent, cpcCeiling: null, location: null, share: null },
+      locations: a.locations, excluded: a.exclude_locations ?? [], countryCode: a.country_code, locationType: a.location_type, languages: a.languages ?? [],
+      negatives: a.negative_keywords ?? [], businessName: a.business_name, logoIds: a.logo_ids, assetGroups: a.asset_groups,
+      automaticAssets: a.automatic_assets, urlExpansion: a.final_url_expansion }, ctx.profile), { critical: true, repeatable: false }),
 
   change("add_keywords", `Add keywords to an ad group (max 50 per call). Keywords that already exist there are skipped.
     match_type is EXACT, PHRASE or BROAD; give the plain text without brackets or quotes.`,

@@ -111,6 +111,18 @@ On Cloudflare only. Everyone signed in can turn them on per account, in the chat
 
 All emails share one design, light or dark like the reader's device ([worker/src/mail.ts](../worker/src/mail.ts)). Apple Mail follows the device; some programs, such as Gmail, decide on their own colors in dark mode.
 
+## Images for ads
+
+On Cloudflare only. Claude cannot pass on pictures from the chat, so they take their own way: ask *"I want to add photos for my ads"*, and Claude gives you a link (`upload_images`). It works on a phone too.
+
+1. Pick photos and a logo. The page crops every photo to landscape, square and portrait; tap the spot that should always be visible.
+2. Tap **Upload to Google Ads**. The images go into the library of exactly the account named on the page. This tap is your approval, there is no dry run for it.
+3. Back in Claude, say that you are done. Claude finds the images with `list_images` and can use them in a new Performance Max campaign.
+
+The link works for 60 minutes, for up to 100 images, only for an unlocked account, and can do nothing else. Whoever has it can add images to that account, so do not pass it on. This server does not store the images. Every upload is in the change log. Ads show an image only once a campaign with it is running.
+
+**Videos** have to be on YouTube (public or unlisted); then their link is enough.
+
 ## Customers on your server
 
 Working in your clients' accounts yourself, with your own Google access, needs nothing from this section.
