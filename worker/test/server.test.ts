@@ -30,7 +30,7 @@ before(async () => {
     ratelimits: { SIGN_IN_LIMIT: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
     bindings: {
       PUBLIC_URL: ORIGIN, ENCRYPTION_SECRET: "e".repeat(64), ADMIN_TOKEN: "a".repeat(32), GOOGLE_CLIENT_ID: OWN_CLIENT, GOOGLE_CLIENT_SECRET: "own-secret",
-      ALLOWED_USERS: "Me@example.com, colleague@example.com", NOTIFY_URL: "https://chat.example.com/hook",
+      ALLOWED_USERS: "Me@example.com, colleague@example.com", NOTIFY_URL: "https://chat.example.com/hook", MAIL_URL: "https://www.example.com/api/mail.php",
       SIGNUP: JSON.stringify({ name: "Jane Doe", email: "jane@example.com", privacy: "https://example.com/privacy" }), SETTINGS: JSON.stringify({ default_customer_id: "123-456-7890", max_daily_budget: 100 }),
     },
     outboundService: (request: any) => google.answer(request) as any,
@@ -38,7 +38,7 @@ before(async () => {
   await worker.ready;
 });
 after(() => worker.dispose());
-beforeEach(() => void (google = new FakeGoogle()));
+beforeEach(() => void (google = new FakeGoogle((code) => call("/mail/next", { headers: { "x-ads-pilot-code": code } }))));
 
 const call = (url: string, init: RequestInit = {}): Promise<Response> =>
   worker.dispatchFetch(url.startsWith("http") ? url : ORIGIN + url, { redirect: "manual", ...init } as any) as any;
@@ -83,6 +83,27 @@ async function tool(token: string, name: string, args: object = {}, base = ""): 
   const { result }: any = await (await rpc(token, "tools/call", { name, arguments: args }, base)).json();
   return result.isError ? result.content[0].text : JSON.parse(result.content[0].text);
 }
+
+// ---- emails -----------------------------------------------------------------------------
+
+test("a report goes to the signed-in person, an email can be collected once", async () => {
+  const { access } = await signIn();
+  const off = await tool(access, "email_reports");
+  assert.deepEqual([off.goes_to, off.weekly_report, off.warnings], ["me@example.com", false, false]);
+  const on = await tool(access, "email_reports", { weekly_report: true, warnings: true, send_report_now: true });
+  assert.match(on.weekly_report, /^Mondays/);
+  assert.equal(google.mails.length, 1);
+  assert.equal(google.mails[0].to, "me@example.com");
+  assert.match(google.mails[0].subject, /Fjord Coffee$/);
+  const code = google.asked.find(({ url }) => url.includes("mail.php"))!.headers.get("x-ads-pilot-code")!;
+  for (const wrong of [code, "", randomCode()]) assert.equal((await call("/mail/next", { headers: { "x-ads-pilot-code": wrong } })).status, 404);
+  assert.match(await tool(access, "email_reports", { counts_as_inquiry: ["Nope"] }), /No active conversion action named: Nope/);
+  assert.equal((await tool(access, "email_reports")).weekly_report, on.weekly_report, "is remembered");
+  assert.equal((await (await worker.getWorker("ads-pilot")).scheduled({ cron: "5 * * * *" })).outcome, "ok");
+  assert.equal(google.mails.length, 1, "nothing is due before the next day");
+  assert.equal((await tool(access, "email_reports", { weekly_report: false, warnings: false })).weekly_report, false);
+  for (const [file, type] of [["logo.png", "image/png"], ["archivo.woff2", "font/woff2"]]) assert.equal((await call(`/mail/${file}`)).headers.get("content-type"), type);
+});
 
 // ---- signing in ------------------------------------------------------------------------
 
@@ -217,7 +238,7 @@ test("the protocol: start, list, unknown methods", async () => {
   assert.equal(start.result.protocolVersion, "2025-06-18");
   assert.match(start.result.instructions, /confirm_token/);
   const { result }: any = await (await rpc(access, "tools/list")).json();
-  assert.equal(result.tools.length, 37);
+  assert.equal(result.tools.length, 38);
   const budget = result.tools.find((t: any) => t.name === "set_campaign_budget");
   assert.deepEqual(budget.inputSchema.required, ["campaign_id", "daily_amount"]);
   assert.doesNotMatch(JSON.stringify(result.tools), /"optional"|\\n {2}/);
@@ -271,7 +292,7 @@ test("the protocol of 2026-07-28, next to the older ones", async () => {
   const { result }: any = await (await modern(access, "server/discover")).json();
   assert.deepEqual([result.resultType, result.supportedVersions[0], result.supportedVersions.includes("2025-11-25")], ["complete", "2026-07-28", true]);
   const list: any = await (await modern(access, "tools/list")).json();
-  assert.deepEqual([list.result.tools.length, list.result.resultType, list.result.cacheScope], [37, "complete", "private"]);
+  assert.deepEqual([list.result.tools.length, list.result.resultType, list.result.cacheScope], [38, "complete", "private"]);
   const refused = async (answer: Response) => [answer.status, ((await answer.json()) as any).error.code];
   assert.deepEqual(await refused(await modern(access, "ping")), [404, -32601]);
   assert.deepEqual(await refused(await modern(access, "tools/list", {}, { headers: { "mcp-method": "tools/call" } })), [400, -32020]);
@@ -444,11 +465,9 @@ test("only the operator sees the list, and is told about new people once", async
   const told = google.asked.filter(({ url }) => url.includes("chat.example.com"));
   assert.equal(told.length, 1);
   assert.doesNotMatch(JSON.stringify(told[0].body), /ben/i);
-  const ask = (code: string) => call("/signup/new", { headers: { "x-ads-pilot-code": code } });
-  const code = told[0].headers.get("x-ads-pilot-code")!;
-  assert.equal((await ask(randomCode())).status, 404);
-  assert.deepEqual(await (await ask(code)).json(), { name: "Ben", email: "ben@example.org", lang: "de" });
-  assert.equal((await ask(code)).status, 404, "a code works once");
+  const mail = google.mails.splice(0);
+  assert.deepEqual(mail.map(({ to, replyTo, subject }) => [to, replyTo, subject]), [["jane@example.com", "ben@example.org", "Neue Anmeldung bei Ads-Pilot: Ben"]]);
+  assert.match(mail[0].html, /prefers-color-scheme:dark/);
   assert.equal((await ben.post({ id: "ben", action: "contacted" }, "/account/list")).status, 404);
   assert.doesNotMatch(await (await ben.open()).text(), /Anmeldungen/);
 

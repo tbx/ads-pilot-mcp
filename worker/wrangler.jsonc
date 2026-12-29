@@ -12,5 +12,7 @@
   "durable_objects": { "bindings": [{ "name": "SERVER", "class_name": "AdsPilot" }, { "name": "DIRECTORY", "class_name": "Directory" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AdsPilot", "Directory"] }],
   "ratelimits": [{ "name": "SIGN_IN_LIMIT", "namespace_id": "1001", "simple": { "limit": 60, "period": 60 } }],
+  // Reports and warnings by email, see src/emails.ts
+  "triggers": { "crons": ["5 * * * *"] },
   "observability": { "enabled": true }
 }

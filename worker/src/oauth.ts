@@ -292,6 +292,23 @@ export class SignIn {
     return { user, email, googleToken: google.access };
   }
 
+  isListed = (email: string): boolean => this.#settings.users.includes(email);
+
+  /**
+   * A Google token for a report while the person is away. null: they have to sign in again.
+   * Nothing is saved, so reports do not keep a sign-in alive that nobody uses any more.
+   */
+  async offlineToken(user: string): Promise<string | null> {
+    const sessions = (await this.#store.all<Session>("session")).filter((session) => session.user === user && this.isListed(session.email));
+    for (const { google } of sessions.sort((a, b) => b.google.expires - a.google.expires)) {
+      if (google.expires > Date.now() + RENEW_EARLY) return google.access;
+      const answer = await askGoogle({ grant_type: "refresh_token", refresh_token: google.refresh, client_id: this.#settings.clientId, client_secret: this.#settings.clientSecret });
+      if (answer.access_token) return answer.access_token;
+      if (answer.error !== "invalid_grant") throw new AdsError("Google did not renew the sign-in.");
+    }
+    return null;
+  }
+
   /** Google no longer accepts this sign-in. */
   forget(token: string): void {
     this.#store.delete("session", token.split(".")[0]);
