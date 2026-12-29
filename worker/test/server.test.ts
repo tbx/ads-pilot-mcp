@@ -97,6 +97,11 @@ test("a report goes to the signed-in person, an email can be collected once", as
   assert.match(google.mails[0].subject, /Fjord Coffee$/);
   const code = google.asked.find(({ url }) => url.includes("mail.php"))!.headers.get("x-ads-pilot-code")!;
   for (const wrong of [code, "", randomCode()]) assert.equal((await call("/mail/next", { headers: { "x-ads-pilot-code": wrong } })).status, 404);
+  const monthly = await tool(access, "email_reports", { monthly_report: true, send_monthly_report: new Date(Date.now() - 864e5).toISOString().slice(0, 7) });
+  assert.match(monthly.monthly_report, /^on day 3/);
+  assert.match(google.mails.pop().subject, /^Google Ads .* 20\d\d: Fjord Coffee$/);
+  assert.match(await tool(access, "email_reports", { send_monthly_report: "2999-01" }), /at least one finished day/);
+  assert.equal((await tool(access, "email_reports", { monthly_report: false })).monthly_report, false);
   assert.match(await tool(access, "email_reports", { counts_as_inquiry: ["Nope"] }), /No active conversion action named: Nope/);
   assert.equal((await tool(access, "email_reports")).weekly_report, on.weekly_report, "is remembered");
   assert.equal((await (await worker.getWorker("ads-pilot")).scheduled({ cron: "5 * * * *" })).outcome, "ok");
