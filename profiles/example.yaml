@@ -32,3 +32,6 @@ allow_campaign_status_change: true  # false = Claude may not pause or enable who
 allow_location_changes: true        # false = Claude may not change location targeting
 allowed_bidding_strategies:          # e.g. [MAXIMIZE_CONVERSIONS, TARGET_SPEND], empty = all supported
 max_conversion_actions_per_call: 50  # most conversion actions per call
+
+# Tools that run after a yes in the chat instead of your click. Only for scheduled tasks, where nobody can click:
+approve_in_chat:                     # e.g. [set_campaign_budget], empty = always ask for a click where the app can

@@ -20,6 +20,8 @@ export interface Profile {
   allowed_customer_ids: string[];
   /** Holds single accounts back. The chat cannot lift this. */
   account_levels: Record<string, Level>;
+  /** Tools that run after a yes in the chat, without a click, e.g. for scheduled tasks. The chat cannot change this. */
+  approve_in_chat?: string[];
   // Going beyond these needs an extra confirmation:
   max_daily_budget: number | null; // one campaign
   max_total_daily_budget: number | null; // all active campaigns of an account together
@@ -52,7 +54,7 @@ export const formatId = (id: string): string => `${id.slice(0, 3)}-${id.slice(3,
 const KEYS = new Set(["default_customer_id", "login_customer_id", "allowed_customer_ids", "accounts", "max_daily_budget", "max_total_daily_budget",
   "max_budget_change_percent", "max_target_change_percent", "max_target_cpa", "max_cpc", "conversion_remove_lookback_days",
   "max_negative_keywords_per_call", "max_conversion_actions_per_call", "allow_campaign_status_change",
-  "allow_location_changes", "allowed_bidding_strategies"]);
+  "allow_location_changes", "allowed_bidding_strategies", "approve_in_chat"]);
 const LEVELS = ["read_only", "standard", "full"];
 
 /** Checks the settings. A typo must not silently switch a limit off, so unknown keys are an error. */
@@ -93,6 +95,7 @@ export function profileFrom(name: string, data: Record<string, any>): Profile {
     login_customer_id: id("login_customer_id"),
     allowed_customer_ids: (list("allowed_customer_ids") ?? []).map(normalizeId),
     account_levels: levels,
+    approve_in_chat: (list("approve_in_chat") ?? []).map((tool) => String(tool).trim()),
     max_daily_budget: number("max_daily_budget"),
     max_total_daily_budget: number("max_total_daily_budget"),
     max_budget_change_percent: number("max_budget_change_percent") ?? 50,

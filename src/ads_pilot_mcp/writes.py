@@ -34,6 +34,7 @@ from typing import Any, Callable
 from google.protobuf.field_mask_pb2 import FieldMask
 
 from .access import Access
+from .approval import NEXT_STEP_CLICK, Click, ClickInvalid, ask_for_click
 from .ads import Ads, MutateResult
 from .config import ACCOUNT_LIMITS, Profile, format_customer_id
 
@@ -148,6 +149,7 @@ class Writer:
         ttl: int | None = TOKEN_TTL_SECONDS,
         confirm_critical: bool = False,
         original_tool: str | None = None,
+        click: Click | None = None,
     ) -> dict[str, Any]:
         """Dry run or execute one plan. The confirm_token expires after ttl seconds (default 15 minutes).
         original_tool: for revert_change, the tool whose change is reverted; its rules apply."""
@@ -194,6 +196,8 @@ class Writer:
                     "user explicitly whether to go ahead despite them. Only after a clear yes to that, call this tool "
                     "again with exactly the same arguments plus confirm=true, confirm_critical=true and this confirm_token."
                 )
+            if self._asks_itself(tool, click):
+                out["next_step"] = NEXT_STEP_CLICK
             if ttl:
                 out["confirm_token_valid_minutes"] = ttl // 60
             if result.failures:
@@ -202,12 +206,15 @@ class Writer:
             return out
 
         self._check_token(tool, customer_id, plan, confirm_token, ttl)
-        if plan.critical and not confirm_critical:
+        by_click = self._asks_itself(tool, click)
+        if by_click and (refusal := self._click(click, plan, customer_id, name, confirm_token)):
+            return {**where, **refusal}
+        if not by_click and plan.critical and not confirm_critical:
             raise WriteRefused("Nothing was changed. This change has critical warnings the user must accept separately: "
                                + " ".join(plan.critical) + " Ask the user, then repeat with confirm_critical=true.")
         result = self._send(customer_id, login_customer_id, plan, validate_only=False)
         done = [c for i, c in enumerate(plan.changes) if i not in result.failures]
-        ids = self._log(tool, customer_id, done, {"account_name": name or None, **plan.log_extra})
+        ids = self._log(tool, customer_id, done, {"account_name": name or None, **plan.log_extra, **_approved(by_click)})
         out = {**where, "mode": "executed", "message": "Changes are live and logged.",
                "changes": [{**_public(c), "change_id": cid} for c, cid in zip(done, ids)], "warnings": plan.warnings}
         if plan.critical:
@@ -218,6 +225,17 @@ class Writer:
             out["failed"] = [{**_public(plan.changes[i]), "error": e} for i, e in sorted(result.failures.items())
                              if 0 <= i < len(plan.changes)]
         return out
+
+    def _asks_itself(self, tool: str, click: Click | None) -> bool:
+        """True: ads-pilot asks the user itself. False: the user says yes in the chat, because the app cannot ask or the
+        profile says so."""
+        return click is not None and tool not in self.profile.approve_in_chat
+
+    def _click(self, click: Click, plan: Plan, customer_id: str, name: str, token: str) -> dict[str, Any] | None:
+        try:
+            return ask_for_click(click, plan, customer_id, name, token, self._secret)
+        except ClickInvalid as e:
+            raise WriteRefused(str(e)) from e
 
     def _check_access(self, customer_id: str, tool: str) -> None:
         account = format_customer_id(customer_id)
@@ -237,7 +255,7 @@ class Writer:
                 "portfolios or conversion actions. Only the user can lift that, by removing the line from the file.")
 
     def unlock(self, customer_id: str, login_customer_id: str | None, confirm: bool,
-               confirm_token: str | None) -> dict[str, Any]:
+               confirm_token: str | None, click: Click | None = None) -> dict[str, Any]:
         """Unlock exactly one client account for changes, in the same two steps as every write."""
         tool, account = "unlock_account", format_customer_id(customer_id)
         access = self.access.access_for(customer_id)
@@ -257,19 +275,23 @@ class Writer:
         plan = Plan("", "", changes=[Change(f"account '{name}' ({account})", "changes_allowed", False, True,
                                             f"customers/{customer_id}", object_type="account", object_id=customer_id,
                                             name=name)])
+        by_click = self._asks_itself(tool, click)
         if not confirm:
             return {
                 **where, "mode": "dry_run", "account_status": info.get("status"),
                 "message": f"Nothing is unlocked yet. This would allow changes in '{name}' ({account}) and in no other "
                            "account, from now on. What is possible there is decided by the rights of your Google login.",
                 "confirm_token": self._token(tool, customer_id, plan, int(time.time())),
-                "next_step": "Ask the user whether to unlock exactly this account, naming it. Only after a clear yes, call "
+                "next_step": NEXT_STEP_CLICK if by_click else
+                             "Ask the user whether to unlock exactly this account, naming it. Only after a clear yes, call "
                              "unlock_account again with the same arguments plus confirm=true and this confirm_token.",
                 "confirm_token_valid_minutes": TOKEN_TTL_SECONDS // 60,
             }
         self._check_token(tool, customer_id, plan, confirm_token, TOKEN_TTL_SECONDS)
+        if by_click and (refusal := self._click(click, plan, customer_id, name, confirm_token)):
+            return {**where, **refusal}
         self.access.unlock(customer_id, name)
-        self._log(tool, customer_id, plan.changes, {"account_name": name or None})
+        self._log(tool, customer_id, plan.changes, {"account_name": name or None, **_approved(by_click)})
         return {**where, "mode": "executed", "access": self.access.access_for(customer_id),
                 "message": f"'{name}' ({account}) is unlocked. It stays unlocked until lock_account. Every change still "
                            "starts as a dry run.",
@@ -282,7 +304,8 @@ class Writer:
         return {limit: getattr(profile, limit) for limit in ACCOUNT_LIMITS}
 
     def set_limits(self, customer_id: str, login_customer_id: str | None, values: dict[str, float | None],
-                   remove: list[str], confirm: bool, confirm_token: str | None, confirm_critical: bool) -> dict[str, Any]:
+                   remove: list[str], confirm: bool, confirm_token: str | None, confirm_critical: bool,
+                   click: Click | None = None) -> dict[str, Any]:
         """Give one unlocked account its own limits, in the same two steps as every write. Changes nothing in Google Ads."""
         tool, account = "set_account_limits", format_customer_id(customer_id)
         self._check_access(customer_id, tool)
@@ -317,22 +340,26 @@ class Writer:
             return {**where, "mode": "no_change", "message": "This account already has these limits.", "limits": current}
         changes = [_public(c) for c in plan.changes]
         critical = {"critical_warnings": plan.critical} if plan.critical else {}
+        by_click = self._asks_itself(tool, click)
         if not confirm:
             return {
                 **where, "mode": "dry_run", "message": "Nothing was changed yet. These limits would apply to this account only.",
                 "changes": changes, **critical,
                 "confirm_token": self._token(tool, customer_id, plan, int(time.time())),
-                "next_step": "Show the user the limits and the account name. Only after a clear yes, call set_account_limits "
+                "next_step": NEXT_STEP_CLICK if by_click else
+                             "Show the user the limits and the account name. Only after a clear yes, call set_account_limits "
                              "again with the same arguments plus confirm=true and this confirm_token"
                              + (", and confirm_critical=true if the user accepts the critical_warnings." if plan.critical else "."),
                 "confirm_token_valid_minutes": TOKEN_TTL_SECONDS // 60,
             }
         self._check_token(tool, customer_id, plan, confirm_token, TOKEN_TTL_SECONDS)
-        if plan.critical and not confirm_critical:
+        if by_click and (refusal := self._click(click, plan, customer_id, name, confirm_token)):
+            return {**where, **refusal}
+        if not by_click and plan.critical and not confirm_critical:
             raise WriteRefused("Nothing was changed. " + " ".join(plan.critical) + " Ask the user, then repeat with "
                                "confirm_critical=true.")
         self.access.set_limits(customer_id, name, new_own)
-        self._log(tool, customer_id, plan.changes, {"account_name": name or None})
+        self._log(tool, customer_id, plan.changes, {"account_name": name or None, **_approved(by_click)})
         return {**where, "mode": "executed", "message": "These limits apply to this account from now on.", "changes": changes,
                 "limits": self._limits(customer_id)}
 
@@ -407,6 +434,10 @@ class Writer:
         } for change in changes]
         self.changelog.append(entries)
         return [entry["change_id"] for entry in entries]
+
+
+def _approved(by_click: bool) -> dict[str, str]:
+    return {"approved_by": "click"} if by_click else {}
 
 
 def _public(change: Change) -> dict[str, Any]:
