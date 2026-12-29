@@ -31,7 +31,7 @@ Agencies face one more risk that hardly any tool guards against on purpose: **a 
 
 ## The guardrails in detail
 
-1. **Dry run by default.** Every change is validated first and shows the old and the new value. It only runs after explicit confirmation, within 15 minutes of the dry run.
+1. **Dry run by default.** Every change is validated first and shows the old and the new value. It only runs after explicit confirmation, within 15 minutes of the dry run. Where the app can show the question, that is a click only you can make, not Claude.
 2. **Every account is unlocked on its own.** At first Claude can only read. You unlock each account once, right in the chat. A manager account never opens all clients at once. In an unlocked account, your access level in Google Ads applies; there are no extra levels to maintain.
 3. **One profile per client.** The profile is chosen at startup. Every response names the profile and the customer ID.
 4. **No deleting.** Campaigns, ad groups, ads and keywords are only paused. Removing works only for things you can add back, such as negative keywords or locations. The one final removal: conversion actions, after a second confirmation. Every other logged change can be undone with one call.
@@ -79,7 +79,7 @@ The guardrails apply in every version and on every setup.
 
 For orientation, not judgement:
 
-- **Google's own Google Ads MCP server** ([googleads/google-ads-mcp](https://github.com/googleads/google-ads-mcp)) is excellent for reporting. So far it only writes assets and labels.
+- **Google's own Google Ads MCP server** ([googleads/google-ads-mcp](https://github.com/googleads/google-ads-mcp)) is excellent for reporting. So far it only writes assets, labels and negative keywords.
 - **Hosted services** in the Claude directory, such as Adspirer, AdCopilot or Windsor.ai, offer many platforms and many features. Accounts are connected through the respective provider.
 - **Extensive open-source servers** such as [AdLoop](https://github.com/kLOsk/adloop) run locally, are versatile, cover several platforms and evolve quickly.
 

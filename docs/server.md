@@ -90,6 +90,7 @@ Update: `git pull && docker compose up -d --build`. Back up the volume `data` an
 
 - **Only listed people get in.** The email address must be confirmed by Google and be on the list. This is checked on every request, so removing someone works as soon as the workflow has run (VPS: after a restart).
 - **Everyone acts as themselves.** Each call to Google Ads uses the token of the person who is signed in. Unlocked accounts, their limits and confirmation codes also count per person.
+- **Only a click changes something.** Where Claude can show the question, ads-pilot asks the person before each change, see [approval by click](setup.md#approval-by-click). For scheduled tasks, list the tools they need under `approve_in_chat` in `SETTINGS` (VPS: `ADS_PILOT_SETTINGS`). Customers' servers always ask.
 - **The change log is shared.** `recent_changes` shows all changes made through this server to everyone on the list. So put only people of one team on the list, not people from different companies. Those get [their own server](#customers-on-your-server).
 - **Encrypted storage.** Google tokens, unlocked accounts and change log are encrypted before they are stored. On Cloudflare the key is created at the first deployment and stored as a secret nobody can read again, and the database stays in the EU.
 - **Sign-ins only go to Claude:** claude.ai, claude.com and Claude Code on your own computer.

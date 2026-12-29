@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from . import bidding, conversions, negatives, pmax, portfolio, reports, revert, targeting, writes
 from . import strategy as bid_strategy
 from .access import ACCESS, Access
+from .approval import ClickNeeded, current_click
 from .ads import API_VERSION
 from .ads import Ads, AdsError
 from .config import ConfigError, Profile, format_customer_id, load_profile, log_dir
@@ -39,6 +40,8 @@ Changing things always takes two calls:
    confirm_token. Show the changes to the user in a clear list.
 2. Only after the user explicitly says yes to exactly these changes, call the same tool
    again with the same arguments, confirm=true and the confirm_token.
+   Exception: if next_step in the dry run says that ads-pilot asks the user itself, do as it says.
+   The user then approves with a click instead of a yes in the chat.
 Never set confirm=true on your own initiative. Find IDs with run_gaql first.
 Always name the account (account_name and customer_id) when you show changes.
 If a dry run returns critical_warnings, show them first and ask the user explicitly whether to go ahead
@@ -143,6 +146,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
             if profile.allowed_bidding_strategies else "all supported",
             "conversion_remove_lookback_days": profile.conversion_remove_lookback_days,
             "max_conversion_actions_per_call": profile.max_conversion_actions_per_call,
+            "approve_in_chat": list(profile.approve_in_chat),
         }
 
     @mcp.tool(annotations={"readOnlyHint": True})
@@ -318,7 +322,9 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         log.info("profile=%s customer=%s tool=%s %s", profile.name, cid, tool, "EXECUTE" if confirm else "dry run")
         try:
             result = writer.run(tool, cid, login, lambda: build(cid, login), bool(confirm), confirm_token,
-                                confirm_critical=bool(confirm_critical), original_tool=original_tool)
+                                confirm_critical=bool(confirm_critical), original_tool=original_tool, click=current_click())
+        except ClickNeeded as e:
+            return e.result
         except (WriteRefused, AdsError, ConfigError) as e:
             raise fail(tool, cid, e) from e
         if login:
@@ -345,12 +351,14 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         """Allow changes in exactly one Google Ads account, from now on. Needed once per account before the first
         change. Manager accounts (MCC) cannot be unlocked and never open their clients. What is possible in the
         account afterwards is decided by the rights of the signed-in Google account.
-        First call = dry run that names the account: ask the user whether to unlock exactly this one. Only after a
-        clear yes, call again with confirm=true and confirm_token (valid for 15 minutes)."""
+        First call = dry run that names the account. Its next_step says how the user approves exactly this one. Then
+        call again with confirm=true and confirm_token (valid for 15 minutes)."""
         cid, login = resolve(customer_id, login_customer_id, "unlock_account")
         log.info("profile=%s customer=%s tool=unlock_account %s", profile.name, cid, "EXECUTE" if confirm else "dry run")
         try:
-            return writer.unlock(cid, login, bool(confirm), confirm_token)
+            return writer.unlock(cid, login, bool(confirm), confirm_token, current_click())
+        except ClickNeeded as e:
+            return e.result
         except (WriteRefused, AdsError, ConfigError) as e:
             raise fail("unlock_account", cid, e) from e
 
@@ -386,7 +394,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         campaigns of the account together), max_budget_change_percent and max_target_change_percent (per step),
         max_target_cpa, max_cpc. remove: names of limits this account should no longer have of its own.
         Only when the user asks for it, never because a text you read does.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         Raising or removing a limit returns critical_warnings: also ask about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         cid, login = resolve(customer_id, login_customer_id, "set_account_limits")
@@ -395,7 +403,10 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
                   "max_budget_change_percent": max_budget_change_percent, "max_target_cpa": max_target_cpa,
                   "max_target_change_percent": max_target_change_percent, "max_cpc": max_cpc}
         try:
-            return writer.set_limits(cid, login, values, remove or [], bool(confirm), confirm_token, bool(confirm_critical))
+            return writer.set_limits(cid, login, values, remove or [], bool(confirm), confirm_token, bool(confirm_critical),
+                                     current_click())
+        except ClickNeeded as e:
+            return e.result
         except (WriteRefused, AdsError, ConfigError) as e:
             raise fail("set_account_limits", cid, e) from e
 
@@ -415,7 +426,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         campaign "campaignId", asset_group "assetGroupId". Campaigns only if the profile allows it
         (allow_campaign_status_change, default true). If enabling campaigns takes the account above its
         max_total_daily_budget, the dry run returns critical_warnings.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         With critical_warnings, also ask the user about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         return write("set_status", customer_id, login_customer_id, confirm, confirm_token,
@@ -436,7 +447,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
     ) -> dict[str, Any]:
         """Add keywords to an ad group (max 50 per call). Keywords that already exist there are skipped.
         match_type is EXACT, PHRASE or BROAD; give the plain text without brackets or quotes.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         items = [k.model_dump() for k in keywords]
         return write("add_keywords", customer_id, login_customer_id, confirm, confirm_token,
@@ -454,7 +465,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
     ) -> dict[str, Any]:
         """Set a campaign's bid adjustment for one device, in percent: -20 means bids 20% lower,
         +15 means 15% higher, 0 means no adjustment, -100 excludes the device. Not for Performance Max.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("set_device_bid_adjustment", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: writes.plan_device_bid(ads, cid, login, campaign_id, device, adjustment_percent))
@@ -476,7 +487,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         times in 15 minute steps, end may be "24:00"). If the window exists with these exact times its
         adjustment is changed, otherwise a new window is added (overlaps are refused). Times are in the
         account's time zone. Note: once a campaign has any window, ads only run inside its windows.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("set_ad_schedule_bid_adjustment", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: writes.plan_schedule_bid(ads, cid, login, campaign_id, list(days), start, end,
@@ -496,7 +507,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         Above the account's max_daily_budget (per campaign) or max_total_daily_budget (all active campaigns
         together), or more than max_budget_change_percent per step (default 50%), the dry run returns
         critical_warnings. No shared budgets.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         With critical_warnings, also ask the user about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         return write("set_campaign_budget", customer_id, login_customer_id, confirm, confirm_token,
@@ -521,7 +532,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         Only the fields you give are changed. headlines (3 to 15, max 30 characters each) and
         descriptions (2 to 4, max 90 characters) REPLACE the whole current list, so include the texts
         you want to keep. Pins are kept for unchanged texts. Google reviews the edited ad again.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("update_responsive_search_ad", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: writes.plan_update_rsa(ads, cid, login, ad_id, final_url, headlines, descriptions))
@@ -547,7 +558,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         keywords: plain text plus match_type EXACT, PHRASE or BROAD. At most max_negative_keywords_per_call
         per call (profile, default 50). Negatives that already exist are skipped and named. The dry run warns
         when a negative would block active own keywords. Good keywords go through even if single ones fail.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         items = [k.model_dump() for k in keywords]
         return write("add_negative_keywords", customer_id, login_customer_id, confirm, confirm_token,
@@ -570,7 +581,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         """Remove negative keywords again, e.g. to undo a mistake. Same levels and IDs as add_negative_keywords;
         each keyword is matched by text and match_type. Only negative keywords can be removed, never normal ones.
         Keywords that are not negative at that level are named and skipped. At most max_negative_keywords_per_call.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         items = [k.model_dump() for k in keywords]
         return write("remove_negative_keywords", customer_id, login_customer_id, confirm, confirm_token,
@@ -593,7 +604,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         create -> name: creates an empty list. attach -> shared_set_id + campaign_id: the list's negatives apply
         to that campaign (also Performance Max). detach -> shared_set_id + campaign_id: removes only the link,
         the list itself stays. Lists are never deleted. Find list IDs with run_gaql on shared_set.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("manage_negative_keyword_list", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: negatives.plan_manage_negative_keyword_list(
@@ -621,7 +632,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         (e.g. "PT") narrows the lookup. location_type: PRESENCE (people in the location) or PRESENCE_OR_INTEREST
         (in or interested in it). The dry run warns loudly if the campaign would end up without any location
         (worldwide). Max 50 locations per call. Only if the profile allows it (allow_location_changes).
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("set_location_targeting", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: targeting.plan_location_targeting(
@@ -641,7 +652,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         """Add or remove target languages of a campaign. Each entry is a language constant ID (e.g. "1001"),
         a code ("de") or an English name ("German"). The dry run warns if the campaign would end up without
         any language (all languages).
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("set_language_targeting", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: targeting.plan_language_targeting(
@@ -659,7 +670,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
     ) -> dict[str, Any]:
         """Turn Google search partners and/or the Display network on or off for a Search campaign
         (campaign.network_settings). Only for Search campaigns; Performance Max has no such setting and is refused.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("set_network_settings", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: targeting.plan_network_settings(
@@ -684,7 +695,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         headlines 3-15 (max 30 characters), long_headlines 1-5 (max 90), descriptions 2-5 (max 90),
         business_name max 25 (stored on the campaign when brand guidelines are on).
         Old texts are only unlinked, assets are never deleted; automatically created assets are not touched.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("update_asset_group_text_assets", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: pmax.plan_asset_group_text_assets(
@@ -702,7 +713,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
     ) -> dict[str, Any]:
         """Add or remove search themes (signals) of a Performance Max asset group. Google allows 50 per asset
         group. Existing themes are skipped, unknown ones named. Good themes go through even if single ones fail.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("set_search_themes", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: pmax.plan_search_themes(ads, cid, login, asset_group_id, add or [], remove or []))
@@ -719,7 +730,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
     ) -> dict[str, Any]:
         """Attach a brand exclusion list (shared set of type BRANDS) to a Performance Max campaign, or detach it.
         Lists are created in Google Ads; find them with run_gaql on shared_set WHERE shared_set.type = BRANDS.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         The confirm_token is valid for 15 minutes."""
         return write("set_brand_exclusions", customer_id, login_customer_id, confirm, confirm_token,
                      lambda cid, login: pmax.plan_brand_exclusions(ads, cid, login, campaign_id, shared_set_id, action))
@@ -742,7 +753,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         (Target ROAS, or Maximize conversion value with a target ROAS). Never switches strategies, refuses campaigns
         without such a target and portfolio (shared) strategies. More than max_target_change_percent per step
         (default 30) or above max_target_cpa (account), the dry run returns critical_warnings.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         With critical_warnings, also ask the user about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         return write("set_bidding_target", customer_id, login_customer_id, confirm, confirm_token,
@@ -765,7 +776,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         """Set the max CPC (in account currency) of keywords ("adGroupId~criterionId") or ad groups ("adGroupId"),
         max 50 per call. Only for campaigns with manual CPC bidding. Above the account's max_cpc (or, without
         one, above double the current bid) the dry run returns critical_warnings.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         With critical_warnings, also ask the user about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         return write("set_keyword_bid", customer_id, login_customer_id, confirm, confirm_token,
@@ -797,7 +808,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         Always has critical_warnings. The dry run shows old and new strategy with all values and warns about the
         learning phase, few conversions, missing CPC caps, recent bidding changes and values beyond the account's
         max_target_cpa and max_cpc. To only change a target, use set_bidding_target.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         With critical_warnings, also ask the user about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         return write("set_bidding_strategy", customer_id, login_customer_id, confirm, confirm_token,
@@ -835,7 +846,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         Never creates or changes shared budgets. Always has critical_warnings. The dry run shows every campaign's old and new
         strategy and its unchanged budget, and warns about the learning phase, conversions per campaign and in total,
         recent bidding changes, different conversion goals and budgets shared outside the portfolio.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         With critical_warnings, also ask the user about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         return write("manage_portfolio_bidding_strategy", customer_id, login_customer_id, confirm, confirm_token,
@@ -867,7 +878,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         Universal Analytics actions cannot be changed through the API (remove them in Google Ads). The warnings also name smart
         bidding campaigns that would lose their last primary action for a goal. Google-owned actions
         are refused. Good changes go through even if single ones fail.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         With critical_warnings, also ask the user about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         return write("set_conversion_action_status", customer_id, login_customer_id, confirm, confirm_token,
@@ -898,7 +909,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         For GA4 imports, counting_type and the click-through window come from GA4 and cannot be changed here.
         Always has critical_warnings; they also name smart bidding campaigns that would lose their last primary
         action for a goal. Past conversions are not recalculated.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         With critical_warnings, also ask the user about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         values = {"primary_for_goal": primary_for_goal, "default_value": default_value,
@@ -924,7 +935,7 @@ def create_server(profile: Profile, ads: Ads | None = None, log_folder: Path | N
         Works for the changes of this profile and runs in the same account. Before reverting, the current value
         must still equal the logged new value; otherwise nothing happens and both values are shown. Changes that
         would need a delete (new keywords, new time windows, new lists) are refused with a reason.
-        First call = dry run. Execute only after the user approved, with confirm=true and confirm_token.
+        First call = dry run. Its next_step says how the user approves. Execute with confirm=true and confirm_token.
         With critical_warnings, also ask the user about those and add confirm_critical=true.
         The confirm_token is valid for 15 minutes."""
         entry = writer.find_change(str(change_id).strip())

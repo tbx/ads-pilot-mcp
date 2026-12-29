@@ -142,6 +142,11 @@ That is all you need. Everything else is optional:
 | `allowed_bidding_strategies` | Optional list, e.g. `[MAXIMIZE_CONVERSIONS, TARGET_SPEND]`: the only strategies Claude may switch to. Empty = all supported. |
 | `conversion_remove_lookback_days` | Before removing a conversion action, Claude warns if it had conversions in this many days (default 90). |
 | `max_conversion_actions_per_call` | The most conversion actions per call (default 50). |
+| `approve_in_chat` | Optional list, e.g. `[set_campaign_budget]`: tools that run without your click, for [scheduled tasks](#approval-by-click). |
+
+<a id="approval-by-click"></a>**Approval by click.** After the dry run, ads-pilot asks you itself, in a question shown by Claude. Only your click makes the change, and the change log notes `approved_by: click`. Claude cannot click for you. If you do not answer in time (plan for about a minute), nothing happens, and you can ask Claude to show the question again. This works in apps that support questions from connectors (MCP elicitation, protocol version 2026-07-28), see [where Claude shows them](https://claude.com/docs/connectors/building/elicitation). In other apps, your yes in the chat counts, as before.
+
+**Scheduled tasks** that change something have nobody to click. List exactly the tools they need under `approve_in_chat`, before you update to this version. These tools then run without a click, in the scheduled task and in every chat, so keep the list short. The dry run, the limits and the change log stay. The chat cannot change this list.
 
 **Which accounts may Claude change?** You decide that in the chat, not in this file. Claude can read every account your login sees. Before the first change in an account, it asks you whether to unlock exactly this one. Your yes is remembered in `profiles/acme.access.json`. To take it back, say *"Lock account 123-456-7890"*. A manager account cannot be unlocked and never opens its clients: with ten clients, you unlock each one you want to work in.
 
