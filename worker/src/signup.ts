@@ -11,6 +11,7 @@
 import { deriveSecret, randomCode, Sealer, sha256 } from "./crypto.ts";
 import { directoryOf } from "./customers.ts";
 import type { Env } from "./index.ts";
+import { compose, type Mail, send } from "./mail.ts";
 import { askGoogle, claimsOf, GOOGLE_SIGN_IN, redirect } from "./oauth.ts";
 import { html } from "./pages.ts";
 import { accountPage, type Lang, listPage, noticePage, signUpPage } from "./signup-pages.ts";
@@ -77,7 +78,9 @@ export async function signUp(request: Request, env: Env, origin: string, later: 
       const email = String(person.email).toLowerCase();
       if (!isOperator(email)) {
         const isNew = await accounts.add({ id, email, name: String(person.name ?? "").slice(0, 200), lang: attempt.lang });
-        if (isNew && env.NOTIFY_URL) later(notify(env.NOTIFY_URL, `${origin}/account?lang=de`));
+        const list = `${origin}/account?lang=de`;
+        if (isNew && env.MAIL_URL) later(send(env, signUpEmail(origin, list, operator, { name: String(person.name ?? "").slice(0, 200), email, lang: attempt.lang })));
+        if (isNew && env.NOTIFY_URL) later(notify(env.NOTIFY_URL, list));
       }
       const sealed = await travel.seal({ id, email, lang: attempt.lang, expires: Date.now() + SESSION_TIME * 1000 } satisfies Session);
       return withCookie(withCookie(redirect(`${origin}/account?lang=${attempt.lang}`), COOKIE, sealed, SESSION_TIME), TRY_COOKIE, "", 0);
@@ -150,6 +153,18 @@ class Accounts {
   }
 
   remove = (id: string) => this.#store.removeSignUp(id);
+}
+
+/** The email to the operator, in German like their list. Answering it writes to the person. */
+function signUpEmail(origin: string, list: string, operator: Operator, person: { name: string; email: string; lang: Lang }): Mail {
+  const name = person.name.replace(/\s+/g, " ").trim() || person.email;
+  return { to: operator.email, replyTo: person.email, subject: `Neue Anmeldung bei Ads-Pilot: ${name}`, ...compose(origin, {
+    lang: "de", kind: "Neue Anmeldung", title: name, lead: "Hat ein Konto für den Managed Service angelegt.", preview: person.email,
+    blocks: [{ type: "rows", items: [["E-Mail", person.email], ["Sprache", person.lang === "de" ? "Deutsch" : "Englisch"]] },
+      { type: "button", label: "Alle Anmeldungen ansehen", url: list },
+      { type: "text", muted: true, text: "Eine Antwort auf diese E-Mail geht direkt an diese Person." }],
+    footer: `Diese E-Mail geht an ${operator.email}, weil neue Anmeldungen bei Ads-Pilot dorthin gemeldet werden.`,
+  }) };
 }
 
 /** Tells the operator, e.g. in Google Chat or Slack. Without personal data: the message leaves this server. */

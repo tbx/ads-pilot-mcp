@@ -19,8 +19,8 @@ export type Service = "googleAds" | "customers" | "adGroupAds" | "adGroupCriteri
   "assetGroupSignals" | "biddingStrategies" | "campaignBudgets" | "campaignCriteria" | "campaigns" | "campaignSharedSets" |
   "conversionActions" | "sharedCriteria" | "sharedSets";
 
-/** failures: index of the operation -> readable error */
-export interface MutateResult { failures: Map<number, string> }
+/** failures: index of the operation -> readable error. names: resource name per operation, after a real change */
+export interface MutateResult { failures: Map<number, string>; names?: (string | undefined)[] }
 export interface AccountInfo { name: string; manager: boolean | null; status: string | null }
 export interface GeoTarget { id: string; name: string; canonical_name: string; type: string; status: string }
 export interface FieldInfo {
@@ -129,7 +129,9 @@ export class RestAds implements GoogleAds {
       validateOnly,
       ...(partialFailure ? { partialFailure } : {}),
     }, login);
-    return { failures: failuresByOperation(answer, operations.length) };
+    const results: any[] = answer.results ?? answer.mutateOperationResponses ?? [];
+    return { failures: failuresByOperation(answer, operations.length),
+      names: results.map((result) => result?.resourceName ?? (Object.values(result ?? {})[0] as any)?.resourceName) };
   }
 
   async searchFields(query: string): Promise<FieldInfo[]> {

@@ -41,5 +41,7 @@ jobs:
             ${{ vars.SIGNUP || (github.repository == 'tbx/ads-pilot-mcp'
             && '{"name":"Tobias Leingruber","email":"tobias@leingruber.com","privacy":"https://leingruber.com/privacy/"}') || '' }}
           NOTIFY_URL: ${{ secrets.NOTIFY_URL }}
+          # Sends the emails: public/api/ads-pilot-mail.php in tbx/leingruber-com. Only with an own domain.
+          MAIL_URL: ${{ vars.MAIL_URL || (github.repository == 'tbx/ads-pilot-mcp' && vars.PUBLIC_DOMAIN && 'https://leingruber.com/api/ads-pilot-mail.php') || '' }}
           PUBLIC_DOMAIN: ${{ vars.PUBLIC_DOMAIN }}
           WRANGLER_SEND_METRICS: "false"
