@@ -25,6 +25,7 @@ const NEGATIVE_LEVELS: Record<string, string> = {
 };
 const NOT_REVERTIBLE: Record<string, string> = {
   add_keywords: "Keywords cannot be deleted with ads-pilot. Pause the keyword instead (set_status).",
+  create_search_campaign: "Campaigns are never deleted with ads-pilot. Pause the campaign instead (set_status), or remove it in Google Ads.",
   unlock_account: "Use lock_account to lock the account again.",
   lock_account: "Use unlock_account to unlock the account again.",
   set_account_limits: "Use set_account_limits to set the old value again.",

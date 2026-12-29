@@ -17,7 +17,7 @@ import { askForClick, type Click } from "./approval.ts";
 import type { GoogleAds, MutateResult, Service } from "./ads.ts";
 import { ACCOUNT_LIMITS, formatId, type Limits, type Profile, Refused } from "./config.ts";
 import { hmac } from "./crypto.ts";
-import { unique } from "./format.ts";
+import { lastId, unique } from "./format.ts";
 
 export const TOKEN_MINUTES = 15;
 
@@ -38,6 +38,7 @@ export interface Change {
   object_type?: string; // e.g. "campaign_negative_keyword"
   object_id?: string; // e.g. the campaign or list the change belongs to
   name?: string; // e.g. the keyword text
+  created?: boolean; // resource and object_id come from Google's answer
 }
 
 const NEXT_STEP_CLICK = "Show these changes to the user in a clear list, with the account name and any critical_warnings first. Then, without " +
@@ -55,6 +56,8 @@ export class Plan {
   critical: string[];
   /** true: one operation per change, good ones go through even if others fail */
   partialFailure: boolean;
+  /** What to say when everything went through */
+  done = "Changes are live and logged.";
   /** Extra fields for every log entry of this plan */
   logExtra: Record<string, unknown> = {};
 
@@ -70,7 +73,7 @@ export class Plan {
   }
 }
 
-export interface LogEntry extends Omit<Change, "object_type" | "object_id" | "name"> {
+export interface LogEntry extends Omit<Change, "object_type" | "object_id" | "name" | "created"> {
   change_id: string;
   time: string;
   profile: string;
@@ -91,6 +94,15 @@ export interface ChangeLog {
 }
 
 export interface Confirmation { confirm: boolean; confirmToken: string | null; confirmCritical: boolean; click?: Click }
+
+/** New objects are planned under a temporary name (.../-1). Once they exist, result and log need the real one. */
+function useRealNames(plan: Plan, names: (string | undefined)[]): void {
+  const real = new Map(plan.operations.map((operation, i) => [(Object.values(operation)[0] as any)?.create?.resourceName, names[i]]));
+  for (const change of plan.changes) {
+    const name = real.get(change.resource);
+    if (name) Object.assign(change, { resource: name, object_id: lastId(name), created: true });
+  }
+}
 
 const shown = ({ object, field, old, new: value }: Change) => ({ object, field, old, new: value });
 
@@ -137,12 +149,13 @@ export class Writer {
       throw new Refused("Nothing was changed. This change has critical warnings the user must accept separately: " +
         `${plan.critical.join(" ")} Ask the user, then repeat with confirm_critical=true.`);
     }
-    const { failures } = await this.send(cid, login, plan, false);
+    const { failures, names } = await this.send(cid, login, plan, false);
+    if (names) useRealNames(plan, names);
     const done = plan.changes.filter((_, i) => !failures.has(i));
     const ids = await this.record(tool, cid, done, { account_name: name || null, ...plan.logExtra });
     const result: Record<string, any> = {
-      ...where, mode: "executed", message: "Changes are live and logged.",
-      changes: done.map((change, i) => ({ ...shown(change), change_id: ids[i] })), warnings: plan.warnings,
+      ...where, mode: "executed", message: plan.done,
+      changes: done.map((change, i) => ({ ...shown(change), ...(change.created ? { id: change.object_id } : {}), change_id: ids[i] })), warnings: plan.warnings,
     };
     if (plan.critical.length) result.critical_warnings = plan.critical;
     if (failures.size) {

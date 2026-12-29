@@ -131,7 +131,7 @@ That is all you need. Everything else is optional:
 |---|---|
 | `accounts` | Holds single accounts back (see below). |
 | `max_daily_budget` | A campaign's daily budget above this needs a second confirmation, in the account currency. |
-| `max_total_daily_budget` | The same for all active campaigns of an account together: raising a budget or enabling a campaign beyond this needs a second confirmation. |
+| `max_total_daily_budget` | The same for all active campaigns of an account together: raising a budget, enabling a campaign or creating one beyond this needs a second confirmation. |
 | `max_budget_change_percent` | Budget changes larger than this need a second confirmation, in percent (default 50). |
 | `max_negative_keywords_per_call` | The most negative keywords Claude may add or remove in one call (default 50). |
 | `allow_campaign_status_change` | `false` stops Claude from pausing or enabling whole campaigns (default `true`). |
