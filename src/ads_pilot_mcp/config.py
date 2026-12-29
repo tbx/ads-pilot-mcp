@@ -13,10 +13,10 @@ A profile file looks like this (see profiles/example.yaml):
     default_customer_id: "123-456-7890"
     accounts:                  # optional: hold single accounts back (read_only or standard)
       "234-567-8901": read_only
-    max_daily_budget: 100      # optional, budgets above this need an extra confirmation
+    max_daily_budget: 100      # optional, per campaign, budgets above this need an extra confirmation
     max_budget_change_percent: 50   # optional, larger steps need an extra confirmation
 
-Accounts are unlocked in the chat, not here (see access.py).
+Accounts are unlocked in the chat, not here, and can get their own limits there (see access.py).
 """
 
 from __future__ import annotations
@@ -49,6 +49,10 @@ AUTH_KEYS = {
 # strategies, portfolios and conversion actions. full: no limit from ads-pilot.
 LEVELS = ("read_only", "standard", "full")
 
+# Money limits every account can have for itself, set in the chat (access.py). Without an own value, the profile's applies.
+ACCOUNT_LIMITS = ("max_daily_budget", "max_total_daily_budget", "max_budget_change_percent", "max_target_cpa",
+                  "max_target_change_percent", "max_cpc")
+
 
 class ConfigError(Exception):
     """Raised when the profile is missing or invalid."""
@@ -76,8 +80,9 @@ class Profile:
     default_customer_id: str | None = None
     login_customer_id: str | None = None
     allowed_customer_ids: frozenset[str] = field(default_factory=frozenset)
-    # Money limits (max_daily_budget, max_*_percent, max_target_cpa, max_cpc): going beyond needs an extra confirmation.
-    max_daily_budget: float | None = None
+    # Money limits (ACCOUNT_LIMITS): going beyond needs an extra confirmation. They apply to every account without own ones.
+    max_daily_budget: float | None = None  # one campaign
+    max_total_daily_budget: float | None = None  # all active campaigns of an account together
     max_budget_change_percent: float = 50.0
     max_negative_keywords_per_call: int = 50
     allow_campaign_status_change: bool = True
@@ -179,6 +184,7 @@ def profile_from_dict(name: str, data: dict, source: str) -> Profile:
         login_customer_id=optional_id("login_customer_id"),
         allowed_customer_ids=frozenset(normalize_customer_id(v) for v in data.get("allowed_customer_ids") or []),
         max_daily_budget=optional_number("max_daily_budget"),
+        max_total_daily_budget=optional_number("max_total_daily_budget"),
         max_budget_change_percent=optional_number("max_budget_change_percent") or 50.0,
         max_negative_keywords_per_call=int(optional_number("max_negative_keywords_per_call") or 50),
         allow_campaign_status_change=optional_bool("allow_campaign_status_change", True),
