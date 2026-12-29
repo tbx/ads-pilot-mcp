@@ -261,13 +261,13 @@ def _values(kind: str, target_cpa: float | None, target_roas_percent: float | No
             raise WriteRefused(f"{name} must be greater than 0.")
     critical = []
     if target_cpa is not None and profile.max_target_cpa is not None and target_cpa > profile.max_target_cpa:
-        critical.append(f"{target_cpa:.2f} is above this profile's max_target_cpa of {profile.max_target_cpa:.2f}.")
+        critical.append(f"{target_cpa:.2f} is above this account's max_target_cpa of {profile.max_target_cpa:.2f}.")
     if profile.max_cpc is not None:
         if kind == "TARGET_SPEND" and cpc_bid_ceiling is None:
-            critical.append(f"No cpc_bid_ceiling, although this profile sets max_cpc ({profile.max_cpc:.2f}): Google may "
+            critical.append(f"No cpc_bid_ceiling, although this account has a max_cpc ({profile.max_cpc:.2f}): Google may "
                             "pay any price per click within the budget.")
         if cpc_bid_ceiling is not None and cpc_bid_ceiling > profile.max_cpc:
-            critical.append(f"cpc_bid_ceiling {cpc_bid_ceiling:.2f} is above this profile's max_cpc of {profile.max_cpc:.2f}.")
+            critical.append(f"cpc_bid_ceiling {cpc_bid_ceiling:.2f} is above this account's max_cpc of {profile.max_cpc:.2f}.")
     return critical
 
 
@@ -449,7 +449,7 @@ def plan_portfolio(ads: Ads, cid: str, login: str | None, action: str, profile: 
                 change = (new[key] - old[key]) / old[key] * 100
                 if abs(change) > profile.max_target_change_percent:
                     plan.critical.append(f"From {old[key]:g} to {new[key]:g} is a change of {change:+.0f}%, more than the "
-                                         f"{profile.max_target_change_percent:.0f}% per step in this profile "
+                                         f"{profile.max_target_change_percent:.0f}% per step in this account "
                                          "(max_target_change_percent).")
     op = client.get_type("BiddingStrategyOperation")
     op.update.resource_name = p["bidding_strategy.resource_name"]

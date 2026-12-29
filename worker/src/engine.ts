@@ -13,7 +13,7 @@
 
 import { type Access, mayChange } from "./access.ts";
 import type { GoogleAds, MutateResult, Service } from "./ads.ts";
-import { formatId, type Profile, Refused } from "./config.ts";
+import { ACCOUNT_LIMITS, formatId, type Limits, type Profile, Refused } from "./config.ts";
 import { hmac } from "./crypto.ts";
 import { unique } from "./format.ts";
 
@@ -224,7 +224,66 @@ export class Writer {
     await this.access.decide(cid, true, name);
     await this.record(tool, cid, plan.changes, { account_name: name || null });
     return { ...where, mode: "executed", access: await this.access.of(cid),
-      message: `'${name}' (${account}) is unlocked. It stays unlocked until lock_account. Every change still starts as a dry run.` };
+      message: `'${name}' (${account}) is unlocked. It stays unlocked until lock_account. Every change still starts as a dry run.`,
+      limits: await this.limits(cid),
+      next_step: "Tell the user which limits apply in this account and ask whether it should get its own (set_account_limits)." };
+  }
+
+  private async limits(cid: string): Promise<Record<string, number | null>> {
+    const profile = await this.access.limitsFor(cid);
+    return Object.fromEntries(ACCOUNT_LIMITS.map((limit) => [limit, profile[limit]]));
+  }
+
+  /** Give one unlocked account its own limits, in the same two steps as every change. Changes nothing in Google Ads. */
+  async setLimits(cid: string, login: string | null, given: Record<string, number | null>, remove: string[], confirmation: Confirmation): Promise<Record<string, any>> {
+    const tool = "set_account_limits";
+    const account = formatId(cid);
+    await this.checkAccess(cid, tool);
+    const values = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== null)) as Limits;
+    for (const [limit, value] of Object.entries(values)) {
+      if (!(value > 0)) throw new Refused(`${limit} must be greater than 0. To take a limit off this account, name it in remove.`);
+    }
+    const possible = ACCOUNT_LIMITS.join(", ");
+    const unknown = remove.filter((limit) => !(ACCOUNT_LIMITS as readonly string[]).includes(limit));
+    if (unknown.length) throw new Refused(`Unknown limit(s) in remove: ${unknown.join(", ")}. Possible: ${possible}.`);
+    if (!Object.keys(values).length && !remove.length) throw new Refused(`Give at least one limit: ${possible}.`);
+    const both = remove.filter((limit) => limit in values);
+    if (both.length) throw new Refused(`${both.join(", ")}: either set it or remove it.`);
+
+    const { name } = await this.ads.accountInfo(cid, login);
+    const where = { profile: this.profile.name, customer_id: account, account_name: name };
+    const own = (await this.access.ownLimits())[account] ?? {};
+    const current = await this.limits(cid);
+    const newOwn = Object.fromEntries(Object.entries({ ...own, ...values }).filter(([limit]) => !remove.includes(limit))) as Limits;
+    const plan = new Plan("customers");
+    for (const limit of ACCOUNT_LIMITS.filter((limit) => own[limit] !== newOwn[limit])) {
+      const old = current[limit];
+      const value = newOwn[limit] ?? this.profile[limit];
+      plan.changes.push({ object: `limit of account '${name}' (${account})`, field: limit, old, new: value, resource: `customers/${cid}`,
+        object_type: "account_limit", object_id: cid, name });
+      if (old !== null && (value === null || value > old)) {
+        plan.critical.push(`This loosens a safety limit: ${limit} goes from ${old} to ${value ?? "no limit"}.`);
+      }
+    }
+    if (!plan.changes.length) return { ...where, mode: "no_change", message: "This account already has these limits.", limits: current };
+    const changes = plan.changes.map(shown);
+    if (!confirmation.confirm) {
+      return {
+        ...where, mode: "dry_run", message: "Nothing was changed yet. These limits would apply to this account only.", changes,
+        ...(plan.critical.length ? { critical_warnings: plan.critical } : {}),
+        confirm_token: await this.token(tool, cid, plan, this.seconds()),
+        next_step: "Show the user the limits and the account name. Only after a clear yes, call set_account_limits again with the same " +
+          `arguments plus confirm=true and this confirm_token${plan.critical.length ? ", and confirm_critical=true if the user accepts the critical_warnings." : "."}`,
+        confirm_token_valid_minutes: TOKEN_MINUTES,
+      };
+    }
+    await this.checkToken(tool, cid, plan, confirmation.confirmToken);
+    if (plan.critical.length && !confirmation.confirmCritical) {
+      throw new Refused(`Nothing was changed. ${plan.critical.join(" ")} Ask the user, then repeat with confirm_critical=true.`);
+    }
+    await this.access.decide(cid, true, name, newOwn);
+    await this.record(tool, cid, plan.changes, { account_name: name || null });
+    return { ...where, mode: "executed", message: "These limits apply to this account from now on.", changes, limits: await this.limits(cid) };
   }
 
   /** Lock one account again. Takes effect at once: it only makes things safer. */

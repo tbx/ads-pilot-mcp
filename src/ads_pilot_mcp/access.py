@@ -1,6 +1,6 @@
 # Copyright (C) 2026 Tobias Leingruber
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Which accounts Claude may change: unlocked one by one, remembered in profiles/<name>.access.json.
+"""Which accounts Claude may change, and up to which limits: decided one by one, remembered in profiles/<name>.access.json.
 
 - Every account starts locked: readable, not changeable. The user unlocks each account once, in the
   chat (unlock_account). A manager account (MCC) cannot be unlocked and never opens its clients.
@@ -9,6 +9,7 @@
   one is signed in, and Google does not document whether it covers access inherited from a manager.
   Instead, every dry run is validated by Google with the same login, and Google rejects what it may not do.
 - The profile can still hold an account back (accounts: read_only or standard). The chat cannot lift that.
+- Every account can have its own money limits (set_account_limits). They replace the profile's for this account.
 """
 
 from __future__ import annotations
@@ -16,11 +17,12 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .config import ConfigError, Profile, format_customer_id, normalize_customer_id, profiles_dir
+from .config import ACCOUNT_LIMITS, ConfigError, Profile, format_customer_id, normalize_customer_id, profiles_dir
 
 # What Claude may do in an account.
 ACCESS = {
@@ -32,7 +34,7 @@ ACCESS = {
 
 
 class FileGrants:
-    """Where the user's decisions are stored: normalized account ID -> {"unlocked": bool, "name", "time"}.
+    """Where the user's decisions are stored: normalized account ID -> {"unlocked": bool, "name", "time", "limits"}.
     Default: one local file per profile. Another storage only needs the same read() and set()."""
 
     def __init__(self, path: Path):
@@ -44,6 +46,9 @@ class FileGrants:
             accounts = {normalize_customer_id(k): v for k, v in data["accounts"].items()}
             if not all(isinstance(v["unlocked"], bool) for v in accounts.values()):
                 raise ValueError("unlocked must be true or false")
+            for name, value in (limit for v in accounts.values() for limit in v.get("limits", {}).items()):
+                if name not in ACCOUNT_LIMITS or isinstance(value, bool) or not value > 0:
+                    raise ValueError(f"wrong limit {name}: {value}")
             return accounts
         except FileNotFoundError:
             return {}
@@ -96,13 +101,30 @@ class Access:
         ids = set(stored) | set(self.profile.account_levels) | self.profile.allowed_customer_ids
         return {format_customer_id(c): self._access(c, stored) for c in sorted(ids)}
 
+    def own_limits(self) -> dict[str, dict[str, float]]:
+        """Formatted account ID -> the limits set for this account in the chat."""
+        return {format_customer_id(c): v["limits"] for c, v in sorted(self.grants.read().items()) if v.get("limits")}
+
+    def limits_for(self, customer_id: str) -> Profile:
+        """The profile as it applies to one account: its own limits instead of the general ones."""
+        own = self.own_limits().get(format_customer_id(normalize_customer_id(customer_id)))
+        return replace(self.profile, **own) if own else self.profile
+
+    def set_limits(self, customer_id: str, name: str, limits: dict[str, float]) -> None:
+        """Replaces the own limits of an unlocked account."""
+        self._decide(customer_id, True, name, limits)
+
     def unlock(self, customer_id: str, name: str = "") -> None:
         self._decide(customer_id, True, name)
 
     def lock(self, customer_id: str) -> None:
         self._decide(customer_id, False)
 
-    def _decide(self, customer_id: str, unlocked: bool, name: str = "") -> None:
-        self.grants.set(normalize_customer_id(customer_id), {
+    def _decide(self, customer_id: str, unlocked: bool, name: str = "", limits: dict[str, float] | None = None) -> None:
+        cid = normalize_customer_id(customer_id)
+        if limits is None:  # locking and unlocking keep the account's limits
+            limits = self.grants.read().get(cid, {}).get("limits", {})
+        self.grants.set(cid, {
             "unlocked": unlocked, "name": name,
-            "time": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")})
+            "time": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+            **({"limits": limits} if limits else {})})

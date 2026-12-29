@@ -139,13 +139,13 @@ def check_values(strategy: str, target_cpa: float | None, target_roas_percent: f
             raise WriteRefused(f"{name} must be greater than 0.")
     critical = []
     if target_cpa is not None and profile.max_target_cpa is not None and target_cpa > profile.max_target_cpa:
-        critical.append(f"{target_cpa:.2f} is above this profile's max_target_cpa of {profile.max_target_cpa:.2f}.")
+        critical.append(f"{target_cpa:.2f} is above this account's max_target_cpa of {profile.max_target_cpa:.2f}.")
     if strategy in ("TARGET_SPEND", "TARGET_IMPRESSION_SHARE") and profile.max_cpc is not None:
         if cpc_bid_ceiling is None:
-            critical.append(f"No cpc_bid_ceiling, although this profile sets max_cpc ({profile.max_cpc:.2f}): Google may "
+            critical.append(f"No cpc_bid_ceiling, although this account has a max_cpc ({profile.max_cpc:.2f}): Google may "
                             "pay any price per click within the budget.")
         elif cpc_bid_ceiling > profile.max_cpc:
-            critical.append(f"cpc_bid_ceiling {cpc_bid_ceiling:.2f} is above this profile's max_cpc of "
+            critical.append(f"cpc_bid_ceiling {cpc_bid_ceiling:.2f} is above this account's max_cpc of "
                             f"{profile.max_cpc:.2f}.")
     if strategy == "TARGET_IMPRESSION_SHARE":
         if str(impression_share_location or "").upper() not in LOCATIONS:
