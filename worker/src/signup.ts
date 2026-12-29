@@ -19,6 +19,7 @@ const PREFIX = "signup."; // tells our way back from Google from the one of Clau
 const TRY_COOKIE = "__Host-ads-pilot-signup";
 const COOKIE = "__Host-ads-pilot-account";
 const TRY_TIME = 15 * 60; // seconds
+const NOTICE_TIME = 5 * 60 * 1000; // milliseconds
 const SESSION_TIME = 30 * 24 * 3600;
 const LIMITS = { company: 200, phone: 50, accounts: 50, message: 2000 };
 
@@ -30,7 +31,7 @@ export interface SignUp extends Details { id: string; email: string; name: strin
 interface Attempt { browser: string; lang: Lang; expires: number }
 interface Session { id: string; email: string; lang: Lang; expires: number }
 
-export const isSignUpPath = (url: URL) => ["/signup", "/account", "/account/list"].includes(url.pathname) ||
+export const isSignUpPath = (url: URL) => ["/signup", "/signup/new", "/account", "/account/list"].includes(url.pathname) ||
   (url.pathname === "/auth/callback" && (url.searchParams.get("state") ?? "").startsWith(PREFIX));
 
 export async function signUp(request: Request, env: Env, origin: string, later: (work: Promise<unknown>) => void): Promise<Response> {
@@ -77,10 +78,17 @@ export async function signUp(request: Request, env: Env, origin: string, later: 
       const email = String(person.email).toLowerCase();
       if (!isOperator(email)) {
         const isNew = await accounts.add({ id, email, name: String(person.name ?? "").slice(0, 200), lang: attempt.lang });
-        if (isNew && env.NOTIFY_URL) later(notify(env.NOTIFY_URL, `${origin}/account?lang=de`));
+        if (isNew && env.NOTIFY_URL) later(notify(env.NOTIFY_URL, `${origin}/account?lang=de`, await accounts.announce(id)));
       }
       const sealed = await travel.seal({ id, email, lang: attempt.lang, expires: Date.now() + SESSION_TIME * 1000 } satisfies Session);
       return withCookie(withCookie(redirect(`${origin}/account?lang=${attempt.lang}`), COOKIE, sealed, SESSION_TIME), TRY_COOKIE, "", 0);
+    }
+
+    // Who just signed up, for the script behind NOTIFY_URL. The code came with our message and works once.
+    case "GET /signup/new": {
+      const account = await accounts.announced(request.headers.get("x-ads-pilot-code") ?? "");
+      if (!account) return new Response("Not found\n", { status: 404 });
+      return Response.json({ name: account.name, email: account.email, lang: account.lang }, { headers: { "cache-control": "no-store" } });
     }
 
     case "GET /account": {
@@ -149,13 +157,29 @@ class Accounts {
     return account !== null;
   }
 
+  /** A code to look this person up once, within a few minutes */
+  async announce(id: string): Promise<string> {
+    const code = randomCode();
+    await this.#store.putNotice(code, await this.#sealer.seal({ id, expires: Date.now() + NOTICE_TIME }));
+    return code;
+  }
+
+  async announced(code: string): Promise<SignUp | null> {
+    const sealed = code ? await this.#store.takeNotice(code) : undefined;
+    const notice = sealed && (await this.#sealer.open<{ id: string; expires: number }>(sealed));
+    return notice && notice.expires > Date.now() ? this.get(notice.id) : null;
+  }
+
   remove = (id: string) => this.#store.removeSignUp(id);
 }
 
-/** Tells the operator, e.g. in Google Chat or Slack. Without personal data: the message leaves this server. */
-async function notify(address: string, list: string): Promise<void> {
+/**
+ * Tells the operator, e.g. in Google Chat or Slack. The message has no personal data.
+ * A script of the operator can use the code to ask GET /signup/new who it was, e.g. to send an email.
+ */
+async function notify(address: string, list: string, code: string): Promise<void> {
   try {
-    const { ok, status } = await fetch(address, { method: "POST", headers: { "content-type": "application/json" },
+    const { ok, status } = await fetch(address, { method: "POST", headers: { "content-type": "application/json", "x-ads-pilot-code": code },
       body: JSON.stringify({ text: `Neue Anmeldung bei Ads-Pilot: ${list}` }), signal: AbortSignal.timeout(8000) });
     if (!ok) console.error("Notification refused:", status);
   } catch {

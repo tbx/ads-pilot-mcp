@@ -202,6 +202,17 @@ export class Directory extends DurableObject<Env> {
     await this.ctx.storage.put(`signup:${id}`, sealed);
   }
 
+  async putNotice(code: string, sealed: string): Promise<void> {
+    await this.ctx.storage.put(`notice:${code}`, sealed);
+  }
+
+  /** Works once */
+  async takeNotice(code: string): Promise<string | undefined> {
+    const sealed = await this.ctx.storage.get<string>(`notice:${code}`);
+    await this.ctx.storage.delete(`notice:${code}`);
+    return sealed;
+  }
+
   async removeSignUp(id: string): Promise<void> {
     await this.ctx.storage.delete(`signup:${id}`);
   }
