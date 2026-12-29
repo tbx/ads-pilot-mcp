@@ -11,7 +11,7 @@ const failure = (errorCode: object, message: string, status = 400) => Response.j
 
 export class FakeGoogle {
   /** Who picks an account on Google's page */
-  person = { sub: "u1", email: "me@example.com", email_verified: true };
+  person: { sub: string; email: string; email_verified: boolean; name?: string } = { sub: "u1", email: "me@example.com", email_verified: true };
   scope = `openid ${ADS}`;
   /** Seconds a new token is valid */
   validFor = 3600;
@@ -33,6 +33,10 @@ export class FakeGoogle {
       const idToken = `x.${btoa(JSON.stringify(claims)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "")}.x`;
       return Response.json({ access_token: `google-${++this.#tokens}`, expires_in: this.validFor, scope: this.scope,
         ...(form.grant_type === "authorization_code" ? { refresh_token: "google-refresh", id_token: idToken } : {}) });
+    }
+    if (url.hostname === "chat.example.com") {
+      this.asked.push({ url: url.href, headers: request.headers, body: JSON.parse(text) });
+      return new Response("ok");
     }
     if (url.hostname !== "googleads.googleapis.com") return new Response("unexpected request", { status: 500 });
     const body = text ? JSON.parse(text) : null;
