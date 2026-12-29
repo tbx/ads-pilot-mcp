@@ -5,6 +5,7 @@
 import { ACCESS, type Access } from "./access.ts";
 import { AdsError, API_VERSION, type GoogleAds } from "./ads.ts";
 import type { Click } from "./approval.ts";
+import { planSearchCampaign } from "./build.ts";
 import { planBiddingTarget, planKeywordBid } from "./bidding.ts";
 import { ACCOUNT_LIMITS, formatId, normalizeId, type Profile, Refused } from "./config.ts";
 import * as conversions from "./conversions.ts";
@@ -76,6 +77,9 @@ const texts = listOf(text);
 const matchType = oneOf("EXACT", "PHRASE", "BROAD");
 const keywords = listOf({ type: "object", properties: { text, match_type: matchType }, required: ["text", "match_type"] });
 const keywordsOrPhrase = listOf({ type: "object", properties: { text, match_type: { ...matchType, default: "PHRASE" } }, required: ["text"] });
+/** One ad group of a new campaign, with its keywords and one ad */
+const adGroup = { type: "object", additionalProperties: false, required: ["name", "keywords", "final_url", "headlines", "descriptions"],
+  properties: { name: text, keywords: keywordsOrPhrase, final_url: text, headlines: texts, descriptions: texts, path1: text, path2: text, max_cpc: number } };
 const optional = (param: Param, fallback?: unknown): Param => ({ ...param, optional: true, ...(fallback === undefined ? {} : { default: fallback }) });
 
 const ACCOUNT = { customer_id: optional(text), login_customer_id: optional(text) };
@@ -119,10 +123,13 @@ function convert(param: any, value: any, name: string): any {
     }
     default: {
       if (typeof value !== "object" || value === null || Array.isArray(value)) throw refuse("an object");
-      return Object.fromEntries(Object.entries<any>(param.properties).map(([key, inner]) => {
+      const unknown = param.additionalProperties === false ? Object.keys(value).filter((key) => !Object.hasOwn(param.properties, key)) : [];
+      if (unknown.length) throw new Refused(`Unknown in ${name}: ${unknown.join(", ")}. Possible: ${Object.keys(param.properties).join(", ")}.`);
+      return Object.fromEntries(Object.entries<any>(param.properties).flatMap(([key, inner]) => {
         const content = value[key] ?? inner.default;
-        if (content === undefined) throw new Refused(`${name}.${key} is missing.`);
-        return [key, convert(inner, content, `${name}.${key}`)];
+        if (content !== undefined) return [[key, convert(inner, content, `${name}.${key}`)]];
+        if (param.required.includes(key)) throw new Refused(`${name}.${key} is missing.`);
+        return [];
       }));
     }
   }
@@ -354,6 +361,31 @@ export const TOOLS: Tool[] = [
     { object_type: oneOf("keyword", "ad", "ad_group", "campaign", "asset_group"), ids: texts, status: oneOf("PAUSED", "ENABLED") },
     (ctx, a, cid, login) => planSetStatus(ctx.ads, cid, login, a.object_type, a.ids, a.status,
       ctx.profile.allow_campaign_status_change, ctx.profile.max_total_daily_budget), { critical: true }),
+
+  change("create_search_campaign", `Create a complete Search campaign: budget, bid strategy, locations, languages, negative keywords and
+    1 to 10 ad groups, each with keywords and one responsive search ad. All of it is created in one step, or
+    nothing. The campaign always starts PAUSED; only enabling it later (set_status) starts ads and costs.
+    Before the dry run, make sure the user has decided these, and ask instead of guessing: landing page,
+    daily_budget (account currency), locations, and contains_eu_political_ads (a legal declaration to Google).
+    Write ad texts only from what the user or the landing page says; never invent prices, offers or claims.
+    strategy and its values: as in set_bidding_strategy. MANUAL_CPC needs max_cpc in every ad group.
+    locations / exclude_locations: names or geo target IDs, as in set_location_targeting; at least one location.
+    languages: ID, code ("de") or English name; without any, all languages. Per ad group: up to 50 keywords
+    (match_type EXACT, PHRASE or BROAD, default PHRASE), headlines (3 to 15, max 30 characters each),
+    descriptions (2 to 4, max 90), optional display path path1 / path2 (max 15 each).
+    No Display network, no AI Max. The dry run returns critical_warnings when the budget, the total with all
+    active campaigns or a bid is above the account's limits.`,
+    {
+      name: text, daily_budget: number, contains_eu_political_ads: flag, strategy: oneOf(...STRATEGIES), locations: texts, ad_groups: listOf(adGroup),
+      languages: optional(texts), exclude_locations: optional(texts), country_code: optional(text),
+      location_type: optional(oneOf("PRESENCE", "PRESENCE_OR_INTEREST"), "PRESENCE"), search_partners: optional(flag, false),
+      negative_keywords: optional(keywords), target_cpa: optional(number), target_roas_percent: optional(number), cpc_bid_ceiling: optional(number),
+      impression_share_location: optional(oneOf(...LOCATIONS)), impression_share_percent: optional(number),
+    },
+    (ctx, a, cid, login) => planSearchCampaign(ctx.ads, cid, login, {
+      name: a.name, budget: a.daily_budget, politicalAds: a.contains_eu_political_ads, strategy: a.strategy, values: bidValues(a), locations: a.locations,
+      excluded: a.exclude_locations ?? [], countryCode: a.country_code, locationType: a.location_type, languages: a.languages ?? [],
+      searchPartners: a.search_partners, negatives: a.negative_keywords ?? [], adGroups: a.ad_groups }, ctx.profile), { critical: true, repeatable: false }),
 
   change("add_keywords", `Add keywords to an ad group (max 50 per call). Keywords that already exist there are skipped.
     match_type is EXACT, PHRASE or BROAD; give the plain text without brackets or quotes.`,

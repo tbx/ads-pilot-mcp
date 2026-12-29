@@ -65,8 +65,11 @@ const form = (plan: Plan) => ({
 });
 
 function question(plan: Plan, { cid, name }: { cid: string; name: string }): string {
+  // Settings of a new object read better as text: "daily budget: 20.00 EUR; locations: Lisbon | Porto"
+  const settings = (v: object) => Object.entries(v).map(([key, item]) => `${key.replaceAll("_", " ")}: ${Array.isArray(item) ? item.join(" | ") : item}`).join("; ");
   const value = (v: unknown) => (v === null || v === undefined || v === "" ? "none" : typeof v === "string" ? v : JSON.stringify(v));
-  const line = ({ object, field, old, new: next }: Change) => `${object}: ${field} from ${value(old)} to ${value(next)}`;
+  const line = ({ object, field, old, new: next }: Change) => (old === null && next && typeof next === "object" && !Array.isArray(next)
+    ? `${object}: ${settings(next)}` : `${object}: ${field} from ${value(old)} to ${value(next)}`);
   const count = plan.changes.length;
   let message = `Make ${count === 1 ? "this change" : `these ${count} changes`} in account '${name}' (${formatId(cid)})? `;
   if (plan.critical.length) message += `WARNING: ${plan.critical.join(" ")} `;
