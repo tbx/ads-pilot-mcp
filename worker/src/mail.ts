@@ -1,0 +1,189 @@
+// Copyright (C) 2026 Tobias Leingruber
+// SPDX-License-Identifier: AGPL-3.0-only
+// All emails of ads-pilot: one design, light or dark like the device of the reader, always with a plain text version.
+// Colors and type come from leingruberconsulting.com and leingruber.com/ads-pilot.
+//
+// Sending: this server cannot send emails itself. It keeps the finished email for a few minutes and gives a script on the
+// operator's website (MAIL_URL) a code. The script collects the email with it (GET /mail/next) and sends it. So the
+// script needs no password, and a stranger who calls it sends nothing.
+
+import { deriveSecret, randomCode, Sealer } from "./crypto.ts";
+import { directoryOf } from "./customers.ts";
+import type { Env } from "./index.ts";
+import { FONT, LOGO } from "./mail-assets.ts";
+
+export type Lang = "de" | "en";
+
+/** What the script on the website gets */
+export interface Mail { to: string; subject: string; html: string; text: string; replyTo?: string }
+
+/** good / bad: colored. The sign or the words have to say it too, colors alone are not enough. */
+export type Tone = "good" | "bad" | "muted";
+export interface Cell { text: string; tone?: Tone; small?: string }
+
+export type Block =
+  | { type: "text"; text: string; muted?: boolean }
+  | { type: "heading"; text: string }
+  | { type: "figures"; items: { label: string; value: string; change?: string; tone?: Tone }[] }
+  | { type: "notice"; title: string; text: string; tone: Tone }
+  | { type: "rows"; items: [label: string, value: string][] }
+  /** The first column is text, all others are aligned to the right unless listed in left */
+  | { type: "table"; head: string[]; rows: Cell[][]; left?: number[]; empty?: string }
+  | { type: "list"; items: string[] }
+  | { type: "button"; label: string; url: string };
+
+export interface Content {
+  lang: Lang;
+  /** Small line above the title, e.g. "Wochenbericht" */
+  kind: string;
+  /** Color of that line: bad for warnings */
+  tone?: Tone;
+  title: string;
+  lead?: string;
+  /** Shown next to the subject in the inbox */
+  preview: string;
+  blocks: Block[];
+  /** Why the reader gets this email, and how to stop it */
+  footer: string;
+}
+
+// ---- design ----------------------------------------------------------------------------------------------
+
+const LIGHT = { bg: "#ffffff", soft: "#f5f5f3", fg: "#201e1d", muted: "#6b6866", line: "#e6e4e1", good: "#0f7a31", bad: "#c42d29" };
+const DARK: typeof LIGHT = { bg: "#101010", soft: "#1a1a1a", fg: "#f3f1ee", muted: "#a8a4a0", line: "#2a2a2a", good: "#3ecb6a", bad: "#ef7a6b" };
+const BRAND = "#12823a"; // white text on it is readable in both modes
+const BODY = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+const DISPLAY = `'Archivo Condensed', 'Arial Narrow', ${BODY}`;
+
+// Light colors are written into every element, for programs that ignore <style>. Dark ones win where the device is dark.
+const color = (name: "fg" | "muted" | "good" | "bad") => `class="${name}" style="color:${LIGHT[name]};`;
+const dark = (before = "") => [
+  `${before}.bg{background:${DARK.bg} !important}`, `${before}.soft{background:${DARK.soft} !important}`,
+  ...(["fg", "muted", "good", "bad"] as const).map((name) => `${before}.${name}{color:${DARK[name]} !important}`),
+  `${before}.line{border-color:${DARK.line} !important}`,
+].join("");
+
+const style = (origin: string) => `
+:root{color-scheme:light dark;supported-color-schemes:light dark}
+@font-face{font-family:'Archivo Condensed';font-weight:800;src:url('${origin}/mail/archivo.woff2') format('woff2')}
+body{margin:0;padding:0;-webkit-text-size-adjust:100%}
+@media (max-width:480px){.pad{padding-left:20px !important;padding-right:20px !important}.title{font-size:32px !important}.value{font-size:26px !important}.cell{font-size:14px !important}}
+@media (prefers-color-scheme:dark){${dark()}}
+${dark("[data-ogsc] ")}`; // [data-ogsc]: Outlook in dark mode
+
+const safe = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const table = (content: string, more = "") => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"${more}>${content}</table>`;
+
+function blockHtml(block: Block): string {
+  switch (block.type) {
+    case "text": return `<p ${color(block.muted ? "muted" : "fg")}margin:${block.muted ? "20px 0 0" : "16px 0"};font-size:${block.muted ? 14 : 16}px;line-height:1.55">${safe(block.text)}</p>`;
+    case "heading": return `<h2 ${color("fg")}margin:36px 0 12px;font-family:${DISPLAY};font-size:23px;font-weight:800;line-height:1.2">${safe(block.text)}</h2>`;
+    case "figures": {
+      const cell = ({ label, value, change, tone }: (typeof block.items)[number]) => `<td class="soft" width="49%" valign="top" style="background:${LIGHT.soft};border-radius:4px;padding:16px 18px">
+<div ${color("muted")}font-size:14px;line-height:1.4">${safe(label)}</div>
+<div class="fg value" style="color:${LIGHT.fg};font-family:${DISPLAY};font-size:30px;font-weight:800;line-height:1.25">${safe(value)}</div>
+${change ? `<div ${color(tone ?? "muted")}font-size:14px;line-height:1.4">${safe(change)}</div>` : ""}</td>`;
+      const lines = [];
+      for (let i = 0; i < block.items.length; i += 2) {
+        const [left, right] = block.items.slice(i, i + 2);
+        lines.push(`<tr>${cell(left)}<td width="2%" style="font-size:0">&nbsp;</td>${right ? cell(right) : "<td></td>"}</tr>`);
+      }
+      return `<div style="margin:8px 0 0">${table(lines.join(`<tr><td colspan="3" height="8" style="font-size:0;line-height:8px">&nbsp;</td></tr>`))}</div>`;
+    }
+    case "notice": return `<div class="soft" style="background:${LIGHT.soft};border-left:4px solid ${block.tone === "bad" ? "#d2332f" : BRAND};border-radius:4px;padding:16px 18px;margin:0 0 12px">
+<div ${color("fg")}font-size:17px;font-weight:700;line-height:1.4">${safe(block.title)}</div>
+<div ${color("fg")}font-size:16px;line-height:1.5;margin-top:4px">${safe(block.text)}</div></div>`;
+    case "rows": return table(block.items.map(([label, value]) => `<tr>
+<td class="muted line" valign="top" style="color:${LIGHT.muted};border-top:1px solid ${LIGHT.line};padding:12px 16px 12px 0;font-size:14px;line-height:1.5;white-space:nowrap">${safe(label)}</td>
+<td class="fg line" width="100%" valign="top" style="color:${LIGHT.fg};border-top:1px solid ${LIGHT.line};padding:12px 0;font-size:16px;line-height:1.4;word-break:break-word">${safe(value)}</td></tr>`).join(""));
+    case "table": {
+      if (!block.rows.length) return blockHtml({ type: "text", text: block.empty ?? "", muted: true });
+      const side = (i: number) => (i === 0 || block.left?.includes(i) ? "left" : "right");
+      const space = (i: number) => `padding:10px 0 10px ${i ? 12 : 0}px`;
+      const head = block.head.map((title, i) => `<th class="muted" align="${side(i)}" valign="bottom" style="color:${LIGHT.muted};${space(i)};font-size:13px;font-weight:400;line-height:1.3;text-align:${side(i)}">${safe(title)}</th>`);
+      const rows = block.rows.map((row) => `<tr>${row.map(({ text, tone, small }, i) => `<td class="${tone ?? "fg"} line cell" align="${side(i)}" valign="top" style="color:${LIGHT[tone ?? "fg"]};border-top:1px solid ${LIGHT.line};${space(i)};font-size:15px;line-height:1.4;text-align:${side(i)};${side(i) === "right" ? "white-space:nowrap" : "word-break:break-word"}">${safe(text)}${small ? `<div ${color("muted")}font-size:13px">${safe(small)}</div>` : ""}</td>`).join("")}</tr>`);
+      // A real table, so that screen readers can name the columns.
+      return `<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>${head.join("")}</tr>${rows.join("")}</table>`;
+    }
+    case "list": return `<ul ${color("fg")}margin:0 0 16px;padding:0 0 0 20px;font-size:16px;line-height:1.5">${block.items.map((item) => `<li style="margin:0 0 6px">${safe(item)}</li>`).join("")}</ul>`;
+    case "button": return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 8px"><tr><td style="background:${BRAND};border-radius:4px"><a href="${safe(block.url)}" style="display:inline-block;padding:14px 22px;color:#ffffff;font-size:16px;font-weight:600;line-height:1;text-decoration:none">${safe(block.label)}</a></td></tr></table>`;
+  }
+}
+
+function blockText(block: Block): string {
+  switch (block.type) {
+    case "text": return block.text;
+    case "heading": return `\n${block.text.toUpperCase()}`;
+    case "figures": return block.items.map(({ label, value, change }) => `${label}: ${value}${change ? ` (${change})` : ""}`).join("\n");
+    case "notice": return `! ${block.title}\n  ${block.text}`;
+    case "rows": return block.items.map(([label, value]) => `${label}: ${value}`).join("\n");
+    case "table": return block.rows.map((row) => row.map(({ text, small }, i) => `${i ? `${block.head[i]}: ` : ""}${text}${small ? ` (${small})` : ""}`).join(" | ")).join("\n") || (block.empty ?? "");
+    case "list": return block.items.map((item) => `- ${item}`).join("\n");
+    case "button": return `${block.label}: ${block.url}`;
+  }
+}
+
+/** origin: this server's address, where logo and font are */
+export function compose(origin: string, content: Content): { html: string; text: string } {
+  const { lang, kind, tone = "good", title, lead, preview, blocks, footer } = content;
+  const html = `<!doctype html>
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">
+<title>${safe(title)}</title><style>${style(origin)}</style></head>
+<body class="bg" style="margin:0;padding:0;background:${LIGHT.bg}">
+<div style="display:none;max-height:0;overflow:hidden">${safe(preview)}</div>
+${table(`<tr><td align="center">
+<!--[if mso]><table role="presentation" width="600"><tr><td><![endif]-->
+${table(`<tr><td class="pad" style="padding:32px 28px 40px;font-family:${BODY}">
+<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding-right:10px"><img src="${origin}/mail/logo.png" width="28" height="28" alt="" style="display:block"></td>
+<td ${color("fg")}font-size:17px;font-weight:700">ads-pilot</td></tr></table>
+<p ${color(tone)}margin:40px 0 8px;font-size:15px;font-weight:600;line-height:1.4">${safe(kind)}</p>
+<h1 class="fg title" style="color:${LIGHT.fg};margin:0 0 12px;font-family:${DISPLAY};font-size:38px;font-weight:800;line-height:1.08;letter-spacing:-0.01em">${safe(title)}</h1>
+${lead ? `<p ${color("muted")}margin:0 0 24px;font-size:17px;line-height:1.5">${safe(lead)}</p>` : ""}
+${blocks.map(blockHtml).join("\n")}
+<p class="muted line" style="color:${LIGHT.muted};border-top:1px solid ${LIGHT.line};margin:40px 0 0;padding:18px 0 0;font-size:13px;line-height:1.5">${safe(footer)}</p>
+</td></tr>`, ` style="max-width:600px"`)}
+<!--[if mso]></td></tr></table><![endif]-->
+</td></tr>`, ` class="bg" style="background:${LIGHT.bg}"`)}
+</body></html>`;
+  const text = [`${kind}: ${title}`, lead ?? "", "", ...blocks.map(blockText), "", "--", footer].join("\n").replace(/\n{3,}/g, "\n\n");
+  return { html, text: `${text}\n` };
+}
+
+// ---- sending -----------------------------------------------------------------------------------------------
+
+const PICK_UP_TIME = 5 * 60 * 1000;
+const sealerOf = async (env: Env) => new Sealer(await deriveSecret(env.ENCRYPTION_SECRET, "mail", "outbox"));
+
+/** Hands one email to the script on the website. false: not sent */
+export async function send(env: Env, mail: Mail): Promise<boolean> {
+  if (!env.MAIL_URL) return false;
+  const code = randomCode();
+  const outbox = directoryOf(env);
+  await outbox.putMail(code, await (await sealerOf(env)).seal(mail), Date.now() + PICK_UP_TIME);
+  try {
+    const { ok, status } = await fetch(env.MAIL_URL, { method: "POST", headers: { "x-ads-pilot-code": code }, signal: AbortSignal.timeout(20_000) });
+    if (!ok) console.error("Email not sent:", status);
+    return ok;
+  } catch {
+    console.error("Email not sent: no answer");
+    return false;
+  }
+}
+
+export const isMailPath = (path: string) => path.startsWith("/mail/");
+
+/** The script collects an email, and the email programs of the readers load logo and font. */
+export async function mailRoutes(request: Request, env: Env): Promise<Response> {
+  const file = (base64: string, type: string) => new Response(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), {
+    headers: { "content-type": type, "cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*" } });
+  switch (`${request.method} ${new URL(request.url).pathname}`) {
+    case "GET /mail/logo.png": return file(LOGO, "image/png");
+    case "GET /mail/archivo.woff2": return file(FONT, "font/woff2");
+    case "GET /mail/next": {
+      const sealed = await directoryOf(env).takeMail(request.headers.get("x-ads-pilot-code") ?? "");
+      if (sealed) return Response.json(await (await sealerOf(env)).open<Mail>(sealed), { headers: { "cache-control": "no-store" } });
+    }
+  }
+  return new Response("Not found\n", { status: 404 });
+}

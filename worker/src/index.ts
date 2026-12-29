@@ -6,11 +6,13 @@
 //   /c/<name>/mcp   one customer's server: own database, own keys, own Google Cloud project
 //   /admin          add, block and remove customers (only with ADMIN_TOKEN)
 //   /signup         where people ask for the operator's service (only with SIGNUP), then /account
+//   /mail/          the script that sends our emails collects them here (only with MAIL_URL), plus logo and font
 //   /setup/<name>   where a customer enters their Google login, with a one-time link
 
 import { DurableObject } from "cloudflare:workers";
 import { deriveSecret, randomCode, Sealer, sha256 } from "./crypto.ts";
 import { admin, type CustomerLogin, directoryOf, serverOf, setup } from "./customers.ts";
+import { isMailPath, mailRoutes, send } from "./mail.ts";
 import { isSignUpPath, signUp } from "./signup.ts";
 import { Server, type ServerSettings } from "./server.ts";
 
@@ -28,6 +30,7 @@ export interface Env {
   ADMIN_TOKEN?: string; // empty: no customers
   SIGNUP?: string; // JSON: name, email and privacy page of the operator. Empty: no sign-up
   NOTIFY_URL?: string; // told about new sign-ups, e.g. a webhook of Google Chat or Slack
+  MAIL_URL?: string; // script on the operator's website that sends our emails (mail.ts). Empty: no emails
   PUBLIC_URL?: string; // empty: the workers.dev address
 }
 
@@ -43,6 +46,8 @@ export default {
     const origin = env.PUBLIC_URL || url.origin;
     if (url.origin !== origin) return text(`This server moved to ${origin}\n`, 404);
     if (url.pathname === "/") return text("ads-pilot is running.\n");
+
+    if (env.MAIL_URL && isMailPath(url.pathname)) return mailRoutes(request, env);
 
     if (env.SIGNUP && env.GOOGLE_CLIENT_ID && isSignUpPath(url)) {
       return (await tooMany(request, env)) ?? signUp(request, env, origin, (work) => context.waitUntil(work));
@@ -60,6 +65,16 @@ export default {
     const exists = name === null ? env.GOOGLE_CLIENT_ID : env.ADMIN_TOKEN && (await directoryOf(env).has(name));
     if (!exists) return text("Not found\n", 404);
     return serverOf(env, name).handle(request, path, name === null ? origin : `${origin}/c/${name}`, name);
+  },
+
+  /** Every hour: reports and warnings. Needs PUBLIC_URL, because nobody's request tells us our address here. */
+  async scheduled(_event, env) {
+    if (!env.MAIL_URL || !env.PUBLIC_URL) return;
+    const names = [...(env.GOOGLE_CLIENT_ID ? [null] : []), ...(env.ADMIN_TOKEN ? (await directoryOf(env).list()).map(({ name }) => name) : [])];
+    for (const name of names) {
+      await serverOf(env, name).sendDue(name === null ? env.PUBLIC_URL : `${env.PUBLIC_URL}/c/${name}`, name)
+        .catch((error: unknown) => console.error("Reports failed:", error instanceof Error ? error.name : typeof error));
+    }
   },
 } satisfies ExportedHandler<Env>;
 
@@ -107,13 +122,23 @@ export class AdsPilot extends DurableObject<Env> {
     return server ? server.handle(path, request) : text("This server is not set up or is blocked.\n", 403);
   }
 
+  async sendDue(publicUrl: string, customer: string | null): Promise<void> {
+    this.#server ??= this.#start(publicUrl, customer);
+    try {
+      await (await this.#server)?.sendDue();
+    } catch (error) {
+      this.#server = null;
+      throw error;
+    }
+  }
+
   async #start(publicUrl: string, customer: string | null): Promise<Server | null> {
     const settings = customer ? await this.#customerSettings() : {
       name: "server", clientId: this.env.GOOGLE_CLIENT_ID!, clientSecret: this.env.GOOGLE_CLIENT_SECRET!, salt: "server",
       users: (this.env.ALLOWED_USERS ?? "").toLowerCase().split(",").map((user) => user.trim()).filter(Boolean),
       options: JSON.parse(this.env.SETTINGS || "{}"),
     };
-    return settings && Server.create({ ...settings, publicUrl, secret: this.env.ENCRYPTION_SECRET }, this.ctx.storage);
+    return settings && Server.create({ ...settings, publicUrl, secret: this.env.ENCRYPTION_SECRET, ...(this.env.MAIL_URL && this.env.PUBLIC_URL ? { sendMail: (mail) => send(this.env, mail) } : {}) }, this.ctx.storage);
   }
 
   // ---- customers ----
@@ -147,7 +172,7 @@ export class AdsPilot extends DurableObject<Env> {
     return true;
   }
 
-  async #customerSettings(): Promise<Omit<ServerSettings, "publicUrl" | "secret"> | null> {
+  async #customerSettings(): Promise<Omit<ServerSettings, "publicUrl" | "secret" | "sendMail"> | null> {
     const record = await this.#record();
     if (!record?.login || record.blocked) return null;
     const { maxDailyBudget, ...login } = await (await this.#loginSealer(record.salt)).open<CustomerLogin>(record.login);
@@ -200,6 +225,20 @@ export class Directory extends DurableObject<Env> {
 
   async putSignUp(id: string, sealed: string): Promise<void> {
     await this.ctx.storage.put(`signup:${id}`, sealed);
+  }
+
+  /** An email waits here until the script collects it. Old ones go with the next one. */
+  async putMail(code: string, sealed: string, expires: number): Promise<void> {
+    const old = [...(await this.ctx.storage.list<{ expires: number }>({ prefix: "mail:" }))].filter(([, mail]) => mail.expires <= Date.now());
+    await this.ctx.storage.delete(old.map(([key]) => key).slice(0, 128));
+    await this.ctx.storage.put(`mail:${code}`, { sealed, expires });
+  }
+
+  /** Works once */
+  async takeMail(code: string): Promise<string | null> {
+    const mail = await this.ctx.storage.get<{ sealed: string; expires: number }>(`mail:${code}`);
+    await this.ctx.storage.delete(`mail:${code}`);
+    return mail && mail.expires > Date.now() ? mail.sealed : null;
   }
 
   async removeSignUp(id: string): Promise<void> {

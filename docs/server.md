@@ -59,6 +59,7 @@ In your copy of this repository: **Settings** > **Environments** > **New environ
 | Secret (optional) | `ADMIN_TOKEN` | turns on [customers](#customers-on-your-server) |
 | Variable (optional) | `SIGNUP` | turns on the [sign-up](#sign-up-for-your-service) |
 | Secret (optional) | `NOTIFY_URL` | webhook of Google Chat or Slack, told about new [sign-ups](#sign-up-for-your-service) |
+| Variable (optional) | `MAIL_URL` | turns on [emails](#weekly-report-and-warnings-by-email): address of the script that sends them, needs `PUBLIC_DOMAIN` |
 | Variable (optional) | `PUBLIC_DOMAIN` | own subdomain, e.g. `ads.example.com` |
 
 **Actions** > **Server** > **Run workflow**. It tests and deploys the server. Run it again to install an update or after changing a value. Unlocked accounts, change log and sign-ins stay.
@@ -108,6 +109,20 @@ Update: `git pull && docker compose up -d --build`. Back up the volume `data` an
 - **Sign-ins only go to Claude:** claude.ai, claude.com and Claude Code on your own computer.
 - **Stop access at once:** remove the app at <https://myaccount.google.com/connections>.
 
+## Weekly report and warnings by email
+
+On Cloudflare only. Everyone signed in can turn them on per account, in the chat: *"Send me a weekly report and warnings for account 123-456-7890"*.
+
+- **Weekly report:** Mondays after 7:00 in the account's time zone. Cost, clicks, inquiries and cost per inquiry against the week before, all campaigns, what stands out, every single inquiry with its search term, and below what does not count as an inquiry.
+- **What counts as an inquiry:** the primary conversion actions, or the ones you name: *"Only the contact form and calls count as inquiries"*.
+- **Warnings:** a daily check after 8:00, with an email only if yesterday's cost was more than 50% (and at least 10 in the account currency) above the usual, if the ads stopped, or if inquiries fell to half or less in the last 7 days (only with 4 or more in a usual week). Usual means the 4 weeks before.
+- **They only go to the person who turned them on,** at the address they signed in with. For a client, forward the report; `show_search_terms: false` leaves the search terms out.
+- **They need a valid sign-in.** Reports use the Google sign-in of that person. If it is no longer valid, for example after 180 days without using ads-pilot, one email says so.
+
+**Turn it on:** the server cannot send emails itself, a script on your own website does. Add its address as variable `MAIL_URL`. The script gets a POST with a code in the header `x-ads-pilot-code`, sends it in the same header to `GET https://<your server>/mail/next` and gets the finished email as JSON: `to`, `subject`, `html`, `text`, and sometimes `replyTo`. Each code works once, for 5 minutes. The script answers with a status of 200 to 299 once the email is on its way. The content passes through your web host, so choose one you trust with it.
+
+All emails share one design, light or dark like the reader's device ([worker/src/mail.ts](../worker/src/mail.ts)). Apple Mail follows the device; some programs, such as Gmail, decide on their own colors in dark mode.
+
 ## Customers on your server
 
 Working in your clients' accounts yourself, with your own Google access, needs nothing from this section.
@@ -141,7 +156,7 @@ privacy: https://example.com/privacy
 ```
 
 - **See who signed up:** open `/signup` and sign in with an address from `ALLOWED_USERS`. You then get the list instead of an account, and can mark people as contacted or delete them.
-- **Get told:** create an incoming webhook in Google Chat or Slack and add its address as secret `NOTIFY_URL`. The message only says that someone signed up, without their name.
+- **Get told:** create an incoming webhook in Google Chat or Slack and add its address as secret `NOTIFY_URL`. The message only says that someone signed up, without their name. With [emails](#weekly-report-and-warnings-by-email) turned on, you also get one with name and address.
 - **Google:** the same client as in step 2 is used, with the same redirect URI. Under **Audience** the app must be **External** and **In production**, otherwise only people of your organization or test users can sign up.
 - **Privacy:** names, email addresses and what people enter are stored encrypted. People can delete their account themselves. Mention the sign-up in your privacy policy.
 
