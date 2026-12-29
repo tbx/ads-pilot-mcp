@@ -71,6 +71,18 @@ Then ask: *"Show my ads-pilot profile"*. Every account starts locked; Claude ask
 
 ---
 
+## Keyword research
+
+`keyword_ideas` uses Google's Keyword Planner. Google [opens it](https://developers.google.com/google-ads/api/docs/api-policy/access-levels) only to Cloud projects with **Basic** or **Standard** access, not with Explorer. Everything else works with Explorer. Without Basic, Claude gets an explanation instead of ideas. The upgrade is free and counts for the whole project:
+
+1. **APIs & Services** > **OAuth consent screen** > **Audience**: user type **External**, status **In production**.
+2. **Branding**: fill in everything, save, click **Verify branding**. After the check, click **Publish branding** within 7 days. Details: [brand verification](https://developers.google.com/google-ads/api/docs/api-policy/brand-verification).
+3. <https://console.cloud.google.com/google/ads-apis/overview> > **Upgrade access level** (next level: Basic) > **Apply for access**.
+
+Every [customer](#customers-on-your-server) has an own project and needs these steps there too. Google allows one request per second and account. Cloudflare only: the VPS version does not have this tool yet.
+
+---
+
 ## Your own server (VPS)
 
 You need a Linux server with root access and Docker, and a domain that points to it. The redirect URI in step 2 above is then `https://your-domain/auth/callback`.

@@ -217,7 +217,7 @@ test("the protocol: start, list, unknown methods", async () => {
   assert.equal(start.result.protocolVersion, "2025-06-18");
   assert.match(start.result.instructions, /confirm_token/);
   const { result }: any = await (await rpc(access, "tools/list")).json();
-  assert.equal(result.tools.length, 36);
+  assert.equal(result.tools.length, 37);
   const budget = result.tools.find((t: any) => t.name === "set_campaign_budget");
   assert.deepEqual(budget.inputSchema.required, ["campaign_id", "daily_amount"]);
   assert.doesNotMatch(JSON.stringify(result.tools), /"optional"|\\n {2}/);
@@ -271,7 +271,7 @@ test("the protocol of 2026-07-28, next to the older ones", async () => {
   const { result }: any = await (await modern(access, "server/discover")).json();
   assert.deepEqual([result.resultType, result.supportedVersions[0], result.supportedVersions.includes("2025-11-25")], ["complete", "2026-07-28", true]);
   const list: any = await (await modern(access, "tools/list")).json();
-  assert.deepEqual([list.result.tools.length, list.result.resultType, list.result.cacheScope], [36, "complete", "private"]);
+  assert.deepEqual([list.result.tools.length, list.result.resultType, list.result.cacheScope], [37, "complete", "private"]);
   const refused = async (answer: Response) => [answer.status, ((await answer.json()) as any).error.code];
   assert.deepEqual(await refused(await modern(access, "ping")), [404, -32601]);
   assert.deepEqual(await refused(await modern(access, "tools/list", {}, { headers: { "mcp-method": "tools/call" } })), [400, -32020]);
