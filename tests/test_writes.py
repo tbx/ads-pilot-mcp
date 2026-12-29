@@ -314,7 +314,7 @@ def test_budget_beyond_the_limits_needs_extra_confirmation(server, account):
     args = {"campaign_id": "555", "daily_amount": 150}
     dry = call(server, "set_campaign_budget", **args)
     text = " ".join(dry["critical_warnings"])
-    assert "above this profile's max_daily_budget" in text and "+275%" in text
+    assert "above this account's max_daily_budget" in text and "+275%" in text
     assert "confirm_critical=true" in dry["next_step"]
     go = {**args, "confirm": True, "confirm_token": dry["confirm_token"]}
     with pytest.raises(ToolError, match="Nothing was changed.*max_daily_budget"):

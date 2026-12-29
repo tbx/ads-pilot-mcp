@@ -17,7 +17,7 @@ import { planBrandExclusions, planSearchThemes, planTextAssets } from "./pmax.ts
 import * as portfolio from "./portfolio.ts";
 import { planBiddingStrategy, revertTo, type State } from "./strategy.ts";
 import { GEO_LABELS, planLanguageTargeting, planLocationTargeting, planNetworkSettings } from "./targeting.ts";
-import { planDeviceBid, planScheduleBid, planSetStatus, planUpdateRsa } from "./writes.ts";
+import { checkTotalBudget, planDeviceBid, planScheduleBid, planSetStatus, planUpdateRsa } from "./writes.ts";
 
 const NEGATIVE_LEVELS: Record<string, string> = {
   campaign_negative_keyword: "campaign", ad_group_negative_keyword: "ad_group", shared_list_negative_keyword: "shared_list",
@@ -27,6 +27,7 @@ const NOT_REVERTIBLE: Record<string, string> = {
   add_keywords: "Keywords cannot be deleted with ads-pilot. Pause the keyword instead (set_status).",
   unlock_account: "Use lock_account to lock the account again.",
   lock_account: "Use unlock_account to unlock the account again.",
+  set_account_limits: "Use set_account_limits to set the old value again.",
 };
 
 function numberIn(text: unknown): number {
@@ -83,6 +84,9 @@ export async function planRevert(ads: GoogleAds, cid: string, login: string | nu
       plan.add({ update: { resourceName: resource, amountMicros: micros(numberIn(old)) }, updateMask: "amountMicros" },
         { object, field, old: current, new: old, resource, object_type: "campaign_budget", object_id: id, name: entry.name ?? "" });
       plan.warnings.push("Revert restores the old budget without the step limit, but it stays a dry run first.");
+      if (micros(numberIn(old)) > (row["campaign_budget.amount_micros"] ?? 0)) {
+        await checkTotalBudget(ads, cid, login, plan, profile.max_total_daily_budget, { budgets: { [resource]: numberIn(old) } });
+      }
       return expectCurrent(plan, entry);
     }
 

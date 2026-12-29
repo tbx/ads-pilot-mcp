@@ -130,7 +130,8 @@ That is all you need. Everything else is optional:
 | Line | What it does |
 |---|---|
 | `accounts` | Holds single accounts back (see below). |
-| `max_daily_budget` | Daily budgets above this need a second confirmation, in the account currency. |
+| `max_daily_budget` | A campaign's daily budget above this needs a second confirmation, in the account currency. |
+| `max_total_daily_budget` | The same for all active campaigns of an account together: raising a budget or enabling a campaign beyond this needs a second confirmation. |
 | `max_budget_change_percent` | Budget changes larger than this need a second confirmation, in percent (default 50). |
 | `max_negative_keywords_per_call` | The most negative keywords Claude may add or remove in one call (default 50). |
 | `allow_campaign_status_change` | `false` stops Claude from pausing or enabling whole campaigns (default `true`). |
@@ -143,6 +144,8 @@ That is all you need. Everything else is optional:
 | `max_conversion_actions_per_call` | The most conversion actions per call (default 50). |
 
 **Which accounts may Claude change?** You decide that in the chat, not in this file. Claude can read every account your login sees. Before the first change in an account, it asks you whether to unlock exactly this one. Your yes is remembered in `profiles/acme.access.json`. To take it back, say *"Lock account 123-456-7890"*. A manager account cannot be unlocked and never opens its clients: with ten clients, you unlock each one you want to work in.
+
+**Own limits per account.** The money limits above apply to every account. If your accounts differ, leave them empty and set them per account in the chat: *"Set a limit of 150 euros per day for all campaigns of account 123-456-7890 together"*. An own limit replaces the general one, also upwards, and works for `max_daily_budget`, `max_total_daily_budget`, `max_budget_change_percent`, `max_target_cpa`, `max_target_change_percent` and `max_cpc`. Raising or removing one needs a second confirmation. These limits make Claude ask again; they are no hard stop and do not reach changes made outside ads-pilot. A fixed cap on spending belongs in Google's payment settings.
 
 **What may Claude do there?** Whatever Google allows your login. ads-pilot has no levels of its own to maintain: Google checks every dry run and rejects what your access level in Google Ads does not cover.
 

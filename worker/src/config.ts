@@ -7,6 +7,11 @@ export class Refused extends Error {}
 
 export type Level = "read_only" | "standard" | "full";
 
+/** Money limits every account can have for itself, set in the chat (access.ts). Without an own value, the general one applies. */
+export const ACCOUNT_LIMITS = ["max_daily_budget", "max_total_daily_budget", "max_budget_change_percent", "max_target_cpa",
+  "max_target_change_percent", "max_cpc"] as const;
+export type Limits = Partial<Record<(typeof ACCOUNT_LIMITS)[number], number>>;
+
 export interface Profile {
   name: string;
   default_customer_id: string | null;
@@ -16,7 +21,8 @@ export interface Profile {
   /** Holds single accounts back. The chat cannot lift this. */
   account_levels: Record<string, Level>;
   // Going beyond these needs an extra confirmation:
-  max_daily_budget: number | null;
+  max_daily_budget: number | null; // one campaign
+  max_total_daily_budget: number | null; // all active campaigns of an account together
   max_budget_change_percent: number;
   max_target_change_percent: number;
   max_target_cpa: number | null;
@@ -43,7 +49,7 @@ export function normalizeId(value: unknown): string {
 /** "1234567890" -> "123-456-7890", the way Google Ads shows it */
 export const formatId = (id: string): string => `${id.slice(0, 3)}-${id.slice(3, 6)}-${id.slice(6)}`;
 
-const KEYS = new Set(["default_customer_id", "login_customer_id", "allowed_customer_ids", "accounts", "max_daily_budget",
+const KEYS = new Set(["default_customer_id", "login_customer_id", "allowed_customer_ids", "accounts", "max_daily_budget", "max_total_daily_budget",
   "max_budget_change_percent", "max_target_change_percent", "max_target_cpa", "max_cpc", "conversion_remove_lookback_days",
   "max_negative_keywords_per_call", "max_conversion_actions_per_call", "allow_campaign_status_change",
   "allow_location_changes", "allowed_bidding_strategies"]);
@@ -88,6 +94,7 @@ export function profileFrom(name: string, data: Record<string, any>): Profile {
     allowed_customer_ids: (list("allowed_customer_ids") ?? []).map(normalizeId),
     account_levels: levels,
     max_daily_budget: number("max_daily_budget"),
+    max_total_daily_budget: number("max_total_daily_budget"),
     max_budget_change_percent: number("max_budget_change_percent") ?? 50,
     max_target_change_percent: number("max_target_change_percent") ?? 30,
     max_target_cpa: number("max_target_cpa"),
