@@ -28,6 +28,7 @@ Small and local: the server runs on your own machine with your own Google Cloud 
 | `list_conversion_actions` | Conversion actions with type, status, primary or secondary, counting, value, windows, conversions, and whether ads-pilot can change them |
 | `list_bidding_strategies` | Portfolio bid strategies with targets, campaigns, budgets and Google's status per campaign |
 | `email_reports` | Weekly report, monthly report for clients and warnings by email, to yourself, per account ([server](docs/server.md#reports-and-warnings-by-email) only) |
+| `list_images` | Server only so far: images in the account, with their size and what they can be used as |
 | `recent_changes` | Latest executed changes from the change log, with their `change_id` |
 
 **Change** (every one: dry run first, then confirm; only in unlocked accounts; ⚠ = always asks a second time)
@@ -37,6 +38,8 @@ Small and local: the server runs on your own machine with your own Google Cloud 
 | `unlock_account`, `lock_account` | Allow changes in exactly one account, or stop them again |
 | `set_account_limits` | Own budget, bid and target limits for one account, e.g. a daily total for all its campaigns |
 | `create_search_campaign` | Server only so far: a complete Search campaign with budget, bid strategy, locations, languages, negative keywords, ad groups, keywords and ads. Always starts paused; the account's limits count at once |
+| `create_performance_max_campaign` | Server only so far: a complete Performance Max campaign with budget, bid strategy, locations, languages, logo and up to 5 asset groups with texts, images, YouTube videos and search themes. Always starts paused; Google's own texts, image changes and landing pages are off unless you want them |
+| `upload_images` | Server only so far: a link where you add photos and a logo from your phone or computer, cropped to Google's formats ([how it works](docs/server.md#images-for-ads)) |
 | `set_status` | Pause or enable keywords, ads, ad groups, campaigns and Performance Max asset groups |
 | `add_keywords` | Add keywords (exact, phrase, broad) to an ad group |
 | `add_negative_keywords` | Negative keywords on a campaign (incl. Performance Max), ad group, negative keyword list or the account-level list |
@@ -168,7 +171,7 @@ The website is https://leingruber.com/ads-pilot/. The old address https://tbx.gi
 
 1. **Optimize** (this version)
 2. **Build:** create complete Search campaigns, started paused, within the account's limits (on the server: done, `create_search_campaign`)
-3. **Extend:** create Performance Max and other campaign types, image and video assets, keyword research
+3. **Extend:** create Performance Max campaigns with images and videos (on the server: done, `create_performance_max_campaign`), other campaign types, keyword research
 4. **Accompany:** recurring checks and reports; Claude proposes, a human approves
 
 **On your Mac or on your own server.** As a server with HTTPS and Google sign-in, ads-pilot is a custom connector in Claude: usable from claude.ai, the mobile app and by colleagues. Still self-hosted, still your own Google Cloud project, same guardrails. Guide for Cloudflare and VPS: [docs/server.md](docs/server.md).

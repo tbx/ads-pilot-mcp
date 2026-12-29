@@ -12,7 +12,7 @@ import { isNumber, micros, moneyOrNull, round, type Row, same, short } from "./f
 import { campaignNotFound } from "./writes.ts";
 
 export const STRATEGIES = ["MAXIMIZE_CONVERSIONS", "MAXIMIZE_CONVERSION_VALUE", "TARGET_SPEND", "MANUAL_CPC", "TARGET_IMPRESSION_SHARE"];
-const CONVERSION_STRATEGIES = ["MAXIMIZE_CONVERSIONS", "MAXIMIZE_CONVERSION_VALUE"];
+export const CONVERSION_STRATEGIES = ["MAXIMIZE_CONVERSIONS", "MAXIMIZE_CONVERSION_VALUE"];
 export const LOCATIONS = ["ANYWHERE_ON_PAGE", "TOP_OF_PAGE", "ABSOLUTE_TOP_OF_PAGE"];
 const LABELS: Record<string, string> = {
   MAXIMIZE_CONVERSIONS: "Maximize conversions", MAXIMIZE_CONVERSION_VALUE: "Maximize conversion value", TARGET_SPEND: "Maximize clicks",

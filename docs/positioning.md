@@ -62,7 +62,7 @@ Agencies face one more risk that hardly any tool guards against on purpose: **a 
 | Version | Claude's role | Scope |
 |---|---|---|
 | 2: Build | Campaign manager | Create complete Search campaigns (available on the server). New campaigns start paused and count against the account's limits at once; going beyond them needs a second confirmation. |
-| 3: Extend | Specialist | Create Performance Max and other campaign types, image and video assets, keyword research |
+| 3: Extend | Specialist | Create Performance Max campaigns with images and videos (available on the server), other campaign types, keyword research |
 | 4: Accompany | Account manager | Recurring checks and reports. Claude proposes, a human approves. |
 
 **On your Mac or on your own server.** Claude Desktop starts ads-pilot locally on your Mac. Run on [your own server](server.md) (HTTPS, with Google sign-in), it becomes a custom connector in Claude: usable from claude.ai in the browser, the mobile app and by colleagues, and the basis for scheduled checks in version 4. It stays self-hosted, with your own Google Cloud project.

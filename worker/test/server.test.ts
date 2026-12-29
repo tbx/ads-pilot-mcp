@@ -110,6 +110,41 @@ test("a report goes to the signed-in person, an email can be collected once", as
   for (const [file, type] of [["logo.png", "image/png"], ["archivo.woff2", "font/woff2"]]) assert.equal((await call(`/mail/${file}`)).headers.get("content-type"), type);
 });
 
+// ---- images -------------------------------------------------------------------------------
+
+test("images go through the page into the unlocked account, and only with a valid link", async () => {
+  const { access } = await signIn();
+  const customer_id = "123-456-7890";
+  await tool(access, "lock_account", { customer_id });
+  assert.match(await tool(access, "upload_images"), /is locked/);
+  const unlock = await tool(access, "unlock_account", { customer_id });
+  await tool(access, "unlock_account", { customer_id, confirm: true, confirm_token: unlock.confirm_token });
+  const { upload_link } = await tool(access, "upload_images");
+  const [address, code] = upload_link.split("#");
+  assert.equal(address, `${ORIGIN}/upload?lang=de`);
+  const page = await call(address);
+  assert.match(page.headers.get("content-security-policy")!, /img-src blob:/);
+  assert.match(await page.text(), /Bilder für Google Ads/);
+
+  const upload = async (body: object) => {
+    const answer = await call("/upload", json(body));
+    return [answer.status, await answer.json()] as [number, any];
+  };
+  assert.deepEqual(await upload({ code }), [200, { account: "Fjord Coffee", customer_id }]);
+  assert.equal((await upload({ code: randomCode() }))[0], 403);
+  assert.deepEqual(await upload({ code, name: "x", data: btoa("<svg>") }), [400, { error: "not_an_image" }]);
+  const data = `/9j/${"A".repeat(400)}`;
+  assert.equal((await upload({ code, name: "Terrace, 1:1", data }))[1].id, "77");
+  const sent = google.asked.filter(({ url }) => url.endsWith("/assets:mutate"));
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].body.operations[0].create.imageAsset.data, data);
+  assert.match(sent[0].body.operations[0].create.name, /^Terrace, 1:1 .{5}$/);
+  const [logged] = (await tool(access, "recent_changes", { limit: 1 })).changes;
+  assert.deepEqual([logged.tool, logged.object_id, logged.user], ["upload_images", "77", "me@example.com"]);
+  await tool(access, "lock_account", { customer_id });
+  assert.equal((await upload({ code, name: "x", data }))[0], 403, "locked again: the link is void");
+});
+
 // ---- signing in ------------------------------------------------------------------------
 
 test("without a token, Claude learns where to sign in", async () => {
@@ -243,7 +278,7 @@ test("the protocol: start, list, unknown methods", async () => {
   assert.equal(start.result.protocolVersion, "2025-06-18");
   assert.match(start.result.instructions, /confirm_token/);
   const { result }: any = await (await rpc(access, "tools/list")).json();
-  assert.equal(result.tools.length, 39);
+  assert.equal(result.tools.length, 42);
   const budget = result.tools.find((t: any) => t.name === "set_campaign_budget");
   assert.deepEqual(budget.inputSchema.required, ["campaign_id", "daily_amount"]);
   assert.doesNotMatch(JSON.stringify(result.tools), /"optional"|\\n {2}/);
@@ -297,7 +332,7 @@ test("the protocol of 2026-07-28, next to the older ones", async () => {
   const { result }: any = await (await modern(access, "server/discover")).json();
   assert.deepEqual([result.resultType, result.supportedVersions[0], result.supportedVersions.includes("2025-11-25")], ["complete", "2026-07-28", true]);
   const list: any = await (await modern(access, "tools/list")).json();
-  assert.deepEqual([list.result.tools.length, list.result.resultType, list.result.cacheScope], [39, "complete", "private"]);
+  assert.deepEqual([list.result.tools.length, list.result.resultType, list.result.cacheScope], [42, "complete", "private"]);
   const refused = async (answer: Response) => [answer.status, ((await answer.json()) as any).error.code];
   assert.deepEqual(await refused(await modern(access, "ping")), [404, -32601]);
   assert.deepEqual(await refused(await modern(access, "tools/list", {}, { headers: { "mcp-method": "tools/call" } })), [400, -32020]);

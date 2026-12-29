@@ -62,7 +62,7 @@ Für Agenturen kommt ein Risiko dazu, das kaum ein Werkzeug gezielt abfängt: **
 | Version | Rolle von Claude | Inhalt |
 |---|---|---|
 | 2: Aufbauen | Kampagnenmanager | Suchkampagnen komplett anlegen (auf dem Server verfügbar). Neue Kampagnen starten pausiert und zählen sofort für die Limits des Kontos; darüber hinaus geht es nur mit einer zweiten Bestätigung. |
-| 3: Erweitern | Spezialist | Performance Max und weitere Kampagnentypen anlegen, Bild- und Video-Assets, Keyword-Recherche |
+| 3: Erweitern | Spezialist | Performance-Max-Kampagnen mit Bildern und Videos anlegen (auf dem Server verfügbar), weitere Kampagnentypen, Keyword-Recherche |
 | 4: Begleiten | Account Manager | Wiederkehrende Kontrollen und Berichte. Claude schlägt vor, der Mensch gibt frei. |
 
 **Auf dem Mac oder auf dem eigenen Server.** Claude Desktop startet ads-pilot lokal auf dem Mac. Auf dem [eigenen Server](server.md) (HTTPS, mit Google-Anmeldung) wird daraus ein benutzerdefinierter Konnektor in Claude: nutzbar in claude.ai im Browser, in der Mobile-App und von Kollegen, und die Grundlage für regelmäßige Prüfungen in Version 4. Es bleibt selbst betrieben, mit dem eigenen Google-Cloud-Projekt.

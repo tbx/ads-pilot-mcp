@@ -64,6 +64,7 @@ export class FakeGoogle {
       if (!body.validateOnly) this.budget = Number(update.amountMicros);
       return Response.json({ results: [{ resourceName: update.resourceName }] });
     }
+    if (path.endsWith("/assets:mutate")) return Response.json({ results: [{ resourceName: `customers/${ACCOUNT}/assets/77` }] });
     if (path.endsWith("geoTargetConstants:suggest")) {
       return Response.json({ geoTargetConstantSuggestions: body.locationNames.names.map((searchTerm: string) => ({ searchTerm,
         geoTargetConstant: { resourceName: "geoTargetConstants/2620", id: "2620", name: searchTerm, canonicalName: searchTerm, targetType: "Country", status: "ENABLED" } })) });
