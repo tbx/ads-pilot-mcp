@@ -8,6 +8,7 @@ import { type Profile, profileFrom } from "./config.ts";
 import { deriveSecret, Sealer } from "./crypto.ts";
 import { Emails } from "./emails.ts";
 import { Writer } from "./engine.ts";
+import { handleUpload } from "./images.ts";
 import type { Mail } from "./mail.ts";
 import { answerMcp, failure } from "./mcp.ts";
 import { SignIn } from "./oauth.ts";
@@ -34,13 +35,15 @@ export class Server {
   #signIn: SignIn;
   #confirmKey: string;
   #emails: Emails | null;
+  #publicUrl: string;
 
-  private constructor(profile: Profile, store: Store, signIn: SignIn, confirmKey: string, emails: Emails | null) {
+  private constructor(profile: Profile, store: Store, signIn: SignIn, confirmKey: string, emails: Emails | null, publicUrl: string) {
     this.#profile = profile;
     this.#store = store;
     this.#signIn = signIn;
     this.#confirmKey = confirmKey;
     this.#emails = emails;
+    this.#publicUrl = publicUrl;
   }
 
   static async create(settings: ServerSettings, storage: DurableObjectStorage): Promise<Server> {
@@ -50,7 +53,7 @@ export class Server {
     const { publicUrl, clientId, clientSecret, users } = settings;
     const signIn = new SignIn({ publicUrl, clientId, clientSecret, users, clientKey: await key("clients") }, store, new Sealer(await key("sign-in")));
     const emails = settings.sendMail ? new Emails(store, signIn, new URL(publicUrl).origin, settings.sendMail) : null;
-    return new Server(profileFrom(settings.name, settings.options), store, signIn, await key("confirm"), emails);
+    return new Server(profileFrom(settings.name, settings.options), store, signIn, await key("confirm"), emails, publicUrl);
   }
 
   /** Reports and warnings that are due */
@@ -58,6 +61,7 @@ export class Server {
 
   /** path: without /c/<name> */
   async handle(path: string, request: Request): Promise<Response> {
+    if (path === "/upload") return this.#upload(request);
     if (path !== "/mcp") return (await this.#signIn.handle(path, request)) ?? new Response("Not found\n", { status: 404 });
     const token = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
     if (!token) return this.#signIn.unauthorized(false);
@@ -77,10 +81,19 @@ export class Server {
     }
   }
 
+  #upload = (request: Request): Promise<Response> => handleUpload(request, {
+    store: this.#store, log: this.#store, profile: this.#profile.name,
+    accessOf: (user) => new Access(this.#profile, this.#store.grantsOf(user)),
+    adsOf: async (user) => {
+      const token = await this.#signIn.offlineToken(user);
+      return token ? new RestAds(token) : null;
+    },
+  });
+
   #contextFor({ user, email, googleToken }: { user: string; email: string; googleToken: string }) {
     const [profile, log] = [this.#profile, this.#store];
     const ads = new RestAds(googleToken);
     const access = new Access(profile, log.grantsOf(user));
-    return { profile, ads, access, log, person: { user, email }, emails: this.#emails, writer: new Writer({ profile, ads, access, log, secret: this.#confirmKey, user: email }) };
+    return { profile, ads, access, log, person: { user, email }, emails: this.#emails, uploads: { store: this.#store, publicUrl: this.#publicUrl }, writer: new Writer({ profile, ads, access, log, secret: this.#confirmKey, user: email }) };
   }
 }

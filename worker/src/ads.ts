@@ -16,7 +16,7 @@ export class SignInExpired extends Error {}
 
 /** The part of the REST path that takes the changes, e.g. customers/123/campaigns:mutate */
 export type Service = "googleAds" | "customers" | "adGroupAds" | "adGroupCriteria" | "adGroups" | "ads" | "assetGroups" |
-  "assetGroupSignals" | "biddingStrategies" | "campaignBudgets" | "campaignCriteria" | "campaigns" | "campaignSharedSets" |
+  "assetGroupSignals" | "assets" | "biddingStrategies" | "campaignBudgets" | "campaignCriteria" | "campaigns" | "campaignSharedSets" |
   "conversionActions" | "sharedCriteria" | "sharedSets";
 
 /** failures: index of the operation -> readable error. names: resource name per operation, after a real change */

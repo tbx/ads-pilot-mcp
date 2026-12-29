@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // create_search_campaign: a complete Search campaign in one request, so all of it is created or nothing.
 //
+// What every new campaign has in common (budget, bidding, locations, languages, limits) is here too, see build-pmax.ts.
+//
 // The campaign always starts PAUSED, there is no argument for that. What is inside (ad groups, keywords, ads) is
 // enabled, so enabling the campaign later (set_status) is the one step that starts spending.
 // The account's limits count at once, as if the campaign were already running.
@@ -22,26 +24,28 @@ export interface NewAdGroup {
   name: string; keywords: Keyword[]; final_url: string; headlines: string[]; descriptions: string[];
   path1?: string; path2?: string; max_cpc?: number;
 }
-export interface NewCampaign {
+/** What every new campaign needs */
+export interface Basics {
   name: string; budget: number; politicalAds: boolean; strategy: string; values: Values;
-  locations: string[]; excluded: string[]; countryCode: string | null; locationType: string; languages: string[];
-  searchPartners: boolean; negatives: Keyword[]; adGroups: NewAdGroup[];
+  locations: string[]; excluded: string[]; countryCode: string | null; locationType: string; languages: string[]; negatives: Keyword[];
 }
+export interface NewCampaign extends Basics { searchPartners: boolean; adGroups: NewAdGroup[] }
 
-export async function planSearchCampaign(ads: GoogleAds, cid: string, login: string | null, given: NewCampaign, profile: Profile): Promise<Plan> {
+/** The checks that need no question to Google. Returns the plan with the warnings about the bid strategy. */
+export function startPlan(given: Basics, strategies: string[], profile: Profile): Plan {
   if (!profile.allow_location_changes) {
     throw new Refused("A new campaign needs locations, and this profile does not allow setting them (allow_location_changes: false).");
   }
-  const { strategy, values } = given;
-  const name = checkName(given.name, "name");
-  const budget = round(given.budget);
-  if (!(budget > 0)) throw new Refused("daily_budget must be greater than 0.");
-  if (!STRATEGIES.includes(strategy)) throw new Refused(`strategy must be one of: ${STRATEGIES.join(", ")}.`);
-  checkAllowed(strategy, profile);
-  const plan = new Plan("googleAds", { critical: checkValues(strategy, values, profile) });
-  const groups = checkAdGroups(given.adGroups, strategy, profile, plan);
-  const negatives = given.negatives.length ? cleanKeywords(given.negatives, profile.max_negative_keywords_per_call) : [];
+  checkName(given.name, "name");
+  if (!(round(given.budget) > 0)) throw new Refused("daily_budget must be greater than 0.");
+  if (!strategies.includes(given.strategy)) throw new Refused(`strategy must be one of: ${strategies.join(", ")}.`);
+  checkAllowed(given.strategy, profile);
+  return new Plan("googleAds", { critical: checkValues(given.strategy, given.values, profile) });
+}
 
+/** Budget, campaign and targeting as operations, and how the user sees them. Negative numbers stand for the IDs that Google gives out. */
+export async function planBasics(ads: GoogleAds, cid: string, login: string | null, given: Basics, profile: Profile, plan: Plan) {
+  const negatives = given.negatives.length ? cleanKeywords(given.negatives, profile.max_negative_keywords_per_call) : [];
   const [included, excluded] = [given.locations, given.excluded].map((list) => unique(list.map(words).filter(Boolean)));
   if (!included.length) throw new Refused("Give at least one location. Without one, the campaign would show ads worldwide.");
   if (included.length + excluded.length > MAX_ITEMS) throw new Refused(`At most ${MAX_ITEMS} locations per call.`);
@@ -59,24 +63,65 @@ export async function planSearchCampaign(ads: GoogleAds, cid: string, login: str
   const currency = await ads.currency(cid, login);
   const amount = (value: number) => `${value.toFixed(2)} ${currency}`.trim();
 
-  // ---- the request. Negative numbers stand for the IDs that Google gives out.
+  const name = checkName(given.name, "name");
+  const budget = round(given.budget);
   const [budgetName, campaign] = [`customers/${cid}/campaignBudgets/-1`, `customers/${cid}/campaigns/-2`];
-  const groupName = (index: number) => `customers/${cid}/adGroups/${-3 - index}`;
-  const { fields, state } = standardStrategy(strategy, values);
+  const { fields, state } = standardStrategy(given.strategy, given.values);
   const criterion = (content: object): Operation => ({ campaignCriterionOperation: { create: { campaign, ...content } } });
-  plan.operations = [
-    { campaignBudgetOperation: { create: { resourceName: budgetName, amountMicros: micros(budget), explicitlyShared: false } } },
-    { campaignOperation: { create: {
-      resourceName: campaign, name, status: "PAUSED", advertisingChannelType: "SEARCH", campaignBudget: budgetName, ...withoutZeros(fields),
-      networkSettings: { targetGoogleSearch: true, targetSearchNetwork: given.searchPartners, targetContentNetwork: false },
+  const place = (geo: { canonical_name: string; type: string; id: string }) => `${geo.canonical_name} (${geo.type}, ${geo.id})`;
+  return {
+    name, campaign, amount, negatives,
+    budgetOperation: { campaignBudgetOperation: { create: { resourceName: budgetName, amountMicros: micros(budget), explicitlyShared: false } } } as Operation,
+    campaignFields: {
+      resourceName: campaign, name, status: "PAUSED", campaignBudget: budgetName, ...withoutZeros(fields),
       geoTargetTypeSetting: { positiveGeoTargetType: given.locationType },
       containsEuPoliticalAdvertising: given.politicalAds ? "CONTAINS_EU_POLITICAL_ADVERTISING" : "DOES_NOT_CONTAIN_EU_POLITICAL_ADVERTISING",
+    },
+    criteria: [
+      ...targets.map(({ id }) => criterion({ location: { geoTargetConstant: `geoTargetConstants/${id}` }, negative: false })),
+      ...exclusions.map(({ id }) => criterion({ location: { geoTargetConstant: `geoTargetConstants/${id}` }, negative: true })),
+      ...languages.map(({ id }) => criterion({ language: { languageConstant: `languageConstants/${id}` } })),
+      ...negatives.map(({ text, match_type }) => criterion({ keyword: { text, matchType: match_type }, negative: true })),
+    ],
+    /** What the user sees and the log keeps */
+    settings: {
+      status: "PAUSED", daily_budget: amount(budget), bidding: describe(state, currency), locations: targets.map(place),
+      ...(exclusions.length ? { excluded_locations: exclusions.map(place) } : {}),
+      location_option: GEO_LABELS[given.locationType], languages: languages.length ? languages.map((l) => l.name) : "all languages",
+      ...(negatives.length ? { negative_keywords: shown(negatives) } : {}),
+      eu_political_ads: given.politicalAds ? "yes" : "no",
+    },
+    /** Limits and warnings. The new campaign counts as if it were already running. */
+    async checkLimits() {
+      if (profile.max_daily_budget !== null && budget > profile.max_daily_budget) {
+        plan.critical.push(`${amount(budget)} per day is above this account's max_daily_budget of ${profile.max_daily_budget.toFixed(2)}.`);
+      }
+      await checkTotalBudget(ads, cid, login, plan, profile.max_total_daily_budget, { added: { amount: budget, currency } });
+      if (!languages.length) plan.warnings.push("No language given: the campaign targets users of ALL languages.");
+      if (given.politicalAds) plan.warnings.push("Declared as EU political advertising: Google does not show such ads in the EU.");
+      if (given.strategy.startsWith("MAXIMIZE_CONVERSION")) {
+        plan.warnings.push("A new campaign has no conversions to learn from yet. It needs working conversion tracking and may spend unevenly in the first 1 to 2 weeks.");
+      }
+    },
+  };
+}
+
+export const CREATED = "The campaign is created and logged. It is PAUSED: no ads and no costs until the user enables it (set_status, or in Google Ads).";
+const shown = (list: Keyword[]) => list.map(({ text, match_type }) => `${text} [${match_type}]`);
+
+export async function planSearchCampaign(ads: GoogleAds, cid: string, login: string | null, given: NewCampaign, profile: Profile): Promise<Plan> {
+  const plan = startPlan(given, STRATEGIES, profile);
+  const groups = checkAdGroups(given.adGroups, given.strategy, profile, plan);
+  const { name, campaign, amount, negatives, budgetOperation, campaignFields, criteria, settings, checkLimits } = await planBasics(ads, cid, login, given, profile, plan);
+  const groupName = (index: number) => `customers/${cid}/adGroups/${-3 - index}`;
+  plan.operations = [
+    budgetOperation,
+    { campaignOperation: { create: {
+      ...campaignFields, advertisingChannelType: "SEARCH",
+      networkSettings: { targetGoogleSearch: true, targetSearchNetwork: given.searchPartners, targetContentNetwork: false },
       aiMaxSetting: { enableAiMax: false }, // Google would write own texts and choose other landing pages
     } } },
-    ...targets.map(({ id }) => criterion({ location: { geoTargetConstant: `geoTargetConstants/${id}` }, negative: false })),
-    ...exclusions.map(({ id }) => criterion({ location: { geoTargetConstant: `geoTargetConstants/${id}` }, negative: true })),
-    ...languages.map(({ id }) => criterion({ language: { languageConstant: `languageConstants/${id}` } })),
-    ...negatives.map(({ text, match_type }) => criterion({ keyword: { text, matchType: match_type }, negative: true })),
+    ...criteria,
     ...groups.flatMap((group, i): Operation[] => [
       { adGroupOperation: { create: { resourceName: groupName(i), campaign, name: group.name, status: "ENABLED", type: "SEARCH_STANDARD",
         ...(group.max_cpc ? { cpcBidMicros: micros(group.max_cpc) } : {}) } } },
@@ -88,19 +133,8 @@ export async function planSearchCampaign(ads: GoogleAds, cid: string, login: str
     ]),
   ];
 
-  // ---- what the user sees and the log keeps
-  const shown = (list: Keyword[]) => list.map(({ text, match_type }) => `${text} [${match_type}]`);
-  plan.changes.push({
-    object: `new Search campaign '${name}'`, field: "campaign", old: null, resource: campaign, object_type: "campaign", name,
-    new: {
-      status: "PAUSED", daily_budget: amount(budget), bidding: describe(state, currency), locations: targets.map((geo) => `${geo.canonical_name} (${geo.type}, ${geo.id})`),
-      ...(exclusions.length ? { excluded_locations: exclusions.map((geo) => `${geo.canonical_name} (${geo.type}, ${geo.id})`) } : {}),
-      location_option: GEO_LABELS[given.locationType], languages: languages.length ? languages.map((l) => l.name) : "all languages",
-      networks: given.searchPartners ? "Google Search and search partners" : "Google Search only",
-      ...(negatives.length ? { negative_keywords: shown(negatives) } : {}),
-      eu_political_ads: given.politicalAds ? "yes" : "no",
-    },
-  });
+  plan.changes.push({ object: `new Search campaign '${name}'`, field: "campaign", old: null, resource: campaign, object_type: "campaign", name,
+    new: { ...settings, networks: given.searchPartners ? "Google Search and search partners" : "Google Search only" } });
   for (const [i, group] of groups.entries()) {
     plan.changes.push({
       object: `new ad group '${group.name}' in campaign '${name}'`, field: "ad_group", old: null, resource: groupName(i), object_type: "ad_group", name: group.name,
@@ -111,19 +145,9 @@ export async function planSearchCampaign(ads: GoogleAds, cid: string, login: str
       },
     });
   }
-  plan.done = "The campaign is created and logged. It is PAUSED: no ads and no costs until the user enables it (set_status, or in Google Ads).";
-
-  // ---- limits and warnings
-  if (profile.max_daily_budget !== null && budget > profile.max_daily_budget) {
-    plan.critical.push(`${amount(budget)} per day is above this account's max_daily_budget of ${profile.max_daily_budget.toFixed(2)}.`);
-  }
-  await checkTotalBudget(ads, cid, login, plan, profile.max_total_daily_budget, { added: { amount: budget, currency } });
-  if (!languages.length) plan.warnings.push("No language given: the campaign targets users of ALL languages.");
-  if (given.politicalAds) plan.warnings.push("Declared as EU political advertising: Google does not show such ads in the EU.");
-  if (strategy.startsWith("MAXIMIZE_CONVERSION")) {
-    plan.warnings.push("A new campaign has no conversions to learn from yet. It needs working conversion tracking and may spend unevenly in the first 1 to 2 weeks.");
-  }
-  if (strategy === "TARGET_SPEND" && !values.cpcCeiling) {
+  plan.done = CREATED;
+  await checkLimits();
+  if (given.strategy === "TARGET_SPEND" && !given.values.cpcCeiling) {
     plan.warnings.push("Maximize clicks without cpc_bid_ceiling: Google may pay any price per click within the budget.");
   }
   const seen = new Map<string, string>();
@@ -141,7 +165,7 @@ export async function planSearchCampaign(ads: GoogleAds, cid: string, login: str
   return plan;
 }
 
-function checkName(given: string, field: string): string {
+export function checkName(given: string, field: string): string {
   const name = words(given);
   if (!name || length(name) > 255) throw new Refused(`${field} must have 1 to 255 characters.`);
   return name;
@@ -178,11 +202,11 @@ function checkAdGroups(given: NewAdGroup[], strategy: string, profile: Profile, 
 }
 
 /** Errors name the ad group they are about */
-function inGroup<T>(name: string, check: () => T): T {
+export function inGroup<T>(name: string, check: () => T, kind = "Ad group"): T {
   try {
     return check();
   } catch (error) {
-    if (error instanceof Refused) error.message = `Ad group '${name}': ${error.message}`;
+    if (error instanceof Refused) error.message = `${kind} '${name}': ${error.message}`;
     throw error;
   }
 }

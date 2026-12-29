@@ -14,14 +14,14 @@ import { isNumber, length, type Row, unique, words } from "./format.ts";
 import { planListLink } from "./negatives.ts";
 import { campaignNotFound } from "./writes.ts";
 
-const TEXT_LIMITS = { // min count, max count, max characters
+export const TEXT_LIMITS = { // min count, max count, max characters
   HEADLINE: [3, 15, 30],
   LONG_HEADLINE: [1, 5, 90],
   DESCRIPTION: [2, 5, 90],
   BUSINESS_NAME: [1, 1, 25],
 } as const;
 type Kind = keyof typeof TEXT_LIMITS;
-const MAX_SEARCH_THEMES = 50;
+export const MAX_SEARCH_THEMES = 50;
 
 async function loadAssetGroup(ads: GoogleAds, cid: string, login: string | null, id: string): Promise<{ row: Row; label: string }> {
   if (!isNumber(id)) throw new Refused("asset_group_id must be a number.");
@@ -35,12 +35,12 @@ async function loadAssetGroup(ads: GoogleAds, cid: string, login: string | null,
   return { row, label: `asset group '${row["asset_group.name"]}' (campaign '${row["campaign.name"]}')` };
 }
 
-function checkTexts(kind: Kind, given: string[]): string[] {
+export function checkTexts(kind: Kind, given: string[], replaces = true): string[] {
   const [low, high, characters] = TEXT_LIMITS[kind];
   const texts = given.map(words);
   const name = kind.toLowerCase();
   if (texts.length < low || texts.length > high) {
-    throw new Refused(`${name}: give between ${low} and ${high} texts (got ${texts.length}). The list replaces all current advertiser ${name}s.`);
+    throw new Refused(`${name}: give between ${low} and ${high} texts (got ${texts.length}).${replaces ? ` The list replaces all current advertiser ${name}s.` : ""}`);
   }
   for (const text of texts) {
     if (!text) throw new Refused(`${name}: empty text.`);

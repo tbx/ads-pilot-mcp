@@ -35,14 +35,14 @@ export const shell = (nonce: string, title: string, body: string, script = "", l
 <body><main>${body}</main>${script && `<script nonce="${nonce}">${script}</script>`}</body></html>`;
 
 /** A page as an answer. It may only use its own style and script. */
-export function html(page: (nonce: string) => string, status = 200): Response {
+export function html(page: (nonce: string) => string, status = 200, alsoAllowed = ""): Response {
   const nonce = randomCode();
   return new Response(page(nonce), {
     status,
     headers: {
       "content-type": "text/html; charset=utf-8",
       // No rule for form-action: browsers would apply it to the way from our form on to Google, too.
-      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; ` +
+      "content-security-policy": `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; ${alsoAllowed}` +
         "base-uri 'none'; frame-ancestors 'none'",
       "referrer-policy": "no-referrer",
       "cache-control": "no-store",
