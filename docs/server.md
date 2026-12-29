@@ -57,6 +57,8 @@ In your copy of this repository: **Settings** > **Environments** > **New environ
 | Secret | `ALLOWED_USERS` | who may sign in, e.g. `me@example.com, colleague@example.com` |
 | Secret (optional) | `SETTINGS` | options as in [profiles/example.yaml](../profiles/example.yaml) without `auth`, e.g. `max_daily_budget: 100` |
 | Secret (optional) | `ADMIN_TOKEN` | turns on [customers](#customers-on-your-server) |
+| Variable (optional) | `SIGNUP` | turns on the [sign-up](#sign-up-for-your-service) |
+| Secret (optional) | `NOTIFY_URL` | webhook of Google Chat or Slack, told about new [sign-ups](#sign-up-for-your-service) |
 | Variable (optional) | `PUBLIC_DOMAIN` | own subdomain, e.g. `ads.example.com` |
 
 **Actions** > **Server** > **Run workflow**. It tests and deploys the server. Run it again to install an update or after changing a value. Unlocked accounts, change log and sign-ins stay.
@@ -112,6 +114,25 @@ If clients should use ads-pilot in their own Claude, each one gets a separate se
 What you as the operator can see: names, status and email addresses on `/admin`. Google logins and change logs are encrypted and not shown anywhere. Technically you run the server and hold its keys, so you need a data processing agreement with each client and a privacy policy.
 
 Only customers and no server of your own? Leave out `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `ALLOWED_USERS`.
+
+## Sign-up for your service
+
+If you offer to set up ads-pilot for others, people can create an account at `https://<your server>/signup` with their Google login. You get their name and email address and take it from there personally. The sign-up asks Google only who they are, not for Google Ads, and it gives no access to your server.
+
+**Turn it on:** add the variable `SIGNUP` in the GitHub environment `server` and run the workflow again:
+
+```yaml
+name: Jane Doe
+email: jane@example.com
+privacy: https://example.com/privacy
+```
+
+- **See who signed up:** open `/signup` and sign in with an address from `ALLOWED_USERS`. You then get the list instead of an account, and can mark people as contacted or delete them.
+- **Get told:** create an incoming webhook in Google Chat or Slack and add its address as secret `NOTIFY_URL`. The message only says that someone signed up, without their name.
+- **Google:** the same client as in step 2 is used, with the same redirect URI. Under **Audience** the app must be **External** and **In production**, otherwise only people of your organization or test users can sign up.
+- **Privacy:** names, email addresses and what people enter are stored encrypted. People can delete their account themselves. Mention the sign-up in your privacy policy.
+
+`/signup?lang=de` opens it in German, `?lang=en` in English.
 
 ## Working on the server's code
 
