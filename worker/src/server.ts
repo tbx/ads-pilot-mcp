@@ -6,7 +6,9 @@ import { Access } from "./access.ts";
 import { AdsError, RestAds, SignInExpired } from "./ads.ts";
 import { type Profile, profileFrom } from "./config.ts";
 import { deriveSecret, Sealer } from "./crypto.ts";
+import { Emails } from "./emails.ts";
 import { Writer } from "./engine.ts";
+import type { Mail } from "./mail.ts";
 import { answerMcp, failure } from "./mcp.ts";
 import { SignIn } from "./oauth.ts";
 import { Store } from "./store.ts";
@@ -22,6 +24,8 @@ export interface ServerSettings {
   /** Master key plus salt: every server has its own keys */
   secret: string;
   salt: string;
+  /** Sends an email. Missing: this server has no way to send any */
+  sendMail?: (mail: Mail) => Promise<boolean>;
 }
 
 export class Server {
@@ -29,12 +33,14 @@ export class Server {
   #store: Store;
   #signIn: SignIn;
   #confirmKey: string;
+  #emails: Emails | null;
 
-  private constructor(profile: Profile, store: Store, signIn: SignIn, confirmKey: string) {
+  private constructor(profile: Profile, store: Store, signIn: SignIn, confirmKey: string, emails: Emails | null) {
     this.#profile = profile;
     this.#store = store;
     this.#signIn = signIn;
     this.#confirmKey = confirmKey;
+    this.#emails = emails;
   }
 
   static async create(settings: ServerSettings, storage: DurableObjectStorage): Promise<Server> {
@@ -43,8 +49,12 @@ export class Server {
     const store = new Store(storage, sealer);
     const { publicUrl, clientId, clientSecret, users } = settings;
     const signIn = new SignIn({ publicUrl, clientId, clientSecret, users, clientKey: await key("clients") }, store, new Sealer(await key("sign-in")));
-    return new Server(profileFrom(settings.name, settings.options), store, signIn, await key("confirm"));
+    const emails = settings.sendMail ? new Emails(store, signIn, new URL(publicUrl).origin, settings.sendMail) : null;
+    return new Server(profileFrom(settings.name, settings.options), store, signIn, await key("confirm"), emails);
   }
+
+  /** Reports and warnings that are due */
+  sendDue = async (): Promise<void> => this.#emails?.sendDue();
 
   /** path: without /c/<name> */
   async handle(path: string, request: Request): Promise<Response> {
@@ -71,6 +81,6 @@ export class Server {
     const [profile, log] = [this.#profile, this.#store];
     const ads = new RestAds(googleToken);
     const access = new Access(profile, log.grantsOf(user));
-    return { profile, ads, access, log, writer: new Writer({ profile, ads, access, log, secret: this.#confirmKey, user: email }) };
+    return { profile, ads, access, log, person: { user, email }, emails: this.#emails, writer: new Writer({ profile, ads, access, log, secret: this.#confirmKey, user: email }) };
   }
 }

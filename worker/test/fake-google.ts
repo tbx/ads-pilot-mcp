@@ -21,6 +21,13 @@ export class FakeGoogle {
   /** Every request, for the assertions */
   asked: { url: string; headers: Headers; body: any }[] = [];
   #tokens = 0;
+  /** Emails the operator's website has sent, and how it collects them */
+  mails: any[] = [];
+  #collect: (code: string) => Promise<Response>;
+
+  constructor(collect: (code: string) => Promise<Response>) {
+    this.#collect = collect;
+  }
 
   answer = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
@@ -37,6 +44,12 @@ export class FakeGoogle {
     if (url.hostname === "chat.example.com") {
       this.asked.push({ url: url.href, headers: request.headers, body: JSON.parse(text) });
       return new Response("ok");
+    }
+    if (url.pathname === "/api/mail.php") {
+      this.asked.push({ url: url.href, headers: request.headers, body: null });
+      const mail = await this.#collect(request.headers.get("x-ads-pilot-code") ?? "");
+      if (mail.ok) this.mails.push(await mail.json());
+      return new Response(null, { status: mail.ok ? 204 : 403 });
     }
     if (url.hostname !== "googleads.googleapis.com") return new Response("unexpected request", { status: 500 });
     const body = text ? JSON.parse(text) : null;
