@@ -6,12 +6,14 @@
 //    them (validateOnly) and return old and new values plus a confirm_token. Nothing changes.
 // 2. Execute (confirm=true + that confirm_token): the plan is built again from the live account. Only if it is
 //    identical to the dry run (same token) is it sent for real, and every change is written to the change log.
+//    Where the app can show it, ads-pilot asks the user in between (approval.ts).
 //
 // Guardrails: changes only in accounts the user has unlocked one by one (access.ts); there, Google decides what
 // the sign-in may do. No deletes of campaigns, ad groups, ads or keywords, no billing, users or account settings.
 // Risky changes are not blocked but carry critical warnings, which need confirm_critical=true on top.
 
 import { type Access, mayChange } from "./access.ts";
+import { askForClick, type Click } from "./approval.ts";
 import type { GoogleAds, MutateResult, Service } from "./ads.ts";
 import { ACCOUNT_LIMITS, formatId, type Limits, type Profile, Refused } from "./config.ts";
 import { hmac } from "./crypto.ts";
@@ -37,6 +39,10 @@ export interface Change {
   object_id?: string; // e.g. the campaign or list the change belongs to
   name?: string; // e.g. the keyword text
 }
+
+const NEXT_STEP_CLICK = "Show these changes to the user in a clear list, with the account name and any critical_warnings first. Then, without " +
+  "waiting for an answer, call this tool again with exactly the same arguments plus confirm=true and this confirm_token. ads-pilot then asks " +
+  "the user itself, and only their click makes the change. Do not ask for a yes in the chat as well.";
 
 export type Operation = Record<string, any>;
 
@@ -84,7 +90,7 @@ export interface ChangeLog {
   recent(limit: number): Promise<LogEntry[]>;
 }
 
-export interface Confirmation { confirm: boolean; confirmToken: string | null; confirmCritical: boolean }
+export interface Confirmation { confirm: boolean; confirmToken: string | null; confirmCritical: boolean; click?: Click }
 
 const shown = ({ object, field, old, new: value }: Change) => ({ object, field, old, new: value });
 
@@ -120,10 +126,14 @@ export class Writer {
     }
     if (plan.partialFailure && plan.operations.length !== plan.changes.length) throw new Error("partialFailure needs one operation per change");
     if (CRITICAL_TOOLS[originalTool]) plan.critical.unshift(CRITICAL_TOOLS[originalTool]);
-    if (!confirmation.confirm) return { ...where, ...(await this.dryRun(tool, cid, login, plan)) };
+    if (!confirmation.confirm) return { ...where, ...(await this.dryRun(tool, cid, login, plan, confirmation)) };
 
     await this.checkToken(tool, cid, plan, confirmation.confirmToken);
-    if (plan.critical.length && !confirmation.confirmCritical) {
+    if (this.asksItself(tool, confirmation)) {
+      const refusal = await this.click(cid, name, plan, confirmation);
+      if (refusal) return { ...where, ...refusal };
+      plan.logExtra = { ...plan.logExtra, approved_by: "click" };
+    } else if (plan.critical.length && !confirmation.confirmCritical) {
       throw new Refused("Nothing was changed. This change has critical warnings the user must accept separately: " +
         `${plan.critical.join(" ")} Ask the user, then repeat with confirm_critical=true.`);
     }
@@ -144,7 +154,7 @@ export class Writer {
     return result;
   }
 
-  private async dryRun(tool: string, cid: string, login: string | null, plan: Plan): Promise<Record<string, any>> {
+  private async dryRun(tool: string, cid: string, login: string | null, plan: Plan, confirmation: Confirmation): Promise<Record<string, any>> {
     const { failures } = await this.send(cid, login, plan, true);
     if (failures.size === plan.changes.length) {
       throw new Refused(`Google rejects every change: ${unique([...failures.values()]).sort().join("; ")}`);
@@ -165,11 +175,21 @@ export class Writer {
         "user explicitly whether to go ahead despite them. Only after a clear yes to that, call this tool again with exactly " +
         "the same arguments plus confirm=true, confirm_critical=true and this confirm_token.";
     }
+    if (this.asksItself(tool, confirmation)) result.next_step = NEXT_STEP_CLICK;
     if (failures.size) {
       result.message = `Validated by Google. ${failures.size} of ${plan.changes.length} changes would fail (see would_fail); ` +
         "the others would go through. Nothing was changed.";
     }
     return result;
+  }
+
+  /** true: ads-pilot asks the user itself. false: the user says yes in the chat, because the app cannot ask or the settings say so. */
+  private asksItself(tool: string, { click }: Confirmation): boolean {
+    return click !== undefined && !this.profile.approve_in_chat?.includes(tool);
+  }
+
+  private click(cid: string, name: string, plan: Plan, { click, confirmToken }: Confirmation): Promise<object | null> {
+    return askForClick(click!, plan, { cid, name }, confirmToken!, this.secret, this.seconds());
   }
 
   private async checkAccess(cid: string, tool: string): Promise<void> {
@@ -215,14 +235,18 @@ export class Writer {
         message: `Nothing is unlocked yet. This would allow changes in '${name}' (${account}) and in no other account, from now ` +
           "on. What is possible there is decided by the rights of your Google login.",
         confirm_token: await this.token(tool, cid, plan, this.seconds()),
-        next_step: "Ask the user whether to unlock exactly this account, naming it. Only after a clear yes, call unlock_account " +
-          "again with the same arguments plus confirm=true and this confirm_token.",
+        next_step: this.asksItself(tool, confirmation) ? NEXT_STEP_CLICK
+          : "Ask the user whether to unlock exactly this account, naming it. Only after a clear yes, call unlock_account " +
+            "again with the same arguments plus confirm=true and this confirm_token.",
         confirm_token_valid_minutes: TOKEN_MINUTES,
       };
     }
     await this.checkToken(tool, cid, plan, confirmation.confirmToken);
+    const byClick = this.asksItself(tool, confirmation);
+    const refusal = byClick && (await this.click(cid, name, plan, confirmation));
+    if (refusal) return { ...where, ...refusal };
     await this.access.decide(cid, true, name);
-    await this.record(tool, cid, plan.changes, { account_name: name || null });
+    await this.record(tool, cid, plan.changes, { account_name: name || null, ...(byClick ? { approved_by: "click" } : {}) });
     return { ...where, mode: "executed", access: await this.access.of(cid),
       message: `'${name}' (${account}) is unlocked. It stays unlocked until lock_account. Every change still starts as a dry run.`,
       limits: await this.limits(cid),
@@ -272,17 +296,21 @@ export class Writer {
         ...where, mode: "dry_run", message: "Nothing was changed yet. These limits would apply to this account only.", changes,
         ...(plan.critical.length ? { critical_warnings: plan.critical } : {}),
         confirm_token: await this.token(tool, cid, plan, this.seconds()),
-        next_step: "Show the user the limits and the account name. Only after a clear yes, call set_account_limits again with the same " +
+        next_step: this.asksItself(tool, confirmation) ? NEXT_STEP_CLICK
+          : "Show the user the limits and the account name. Only after a clear yes, call set_account_limits again with the same " +
           `arguments plus confirm=true and this confirm_token${plan.critical.length ? ", and confirm_critical=true if the user accepts the critical_warnings." : "."}`,
         confirm_token_valid_minutes: TOKEN_MINUTES,
       };
     }
     await this.checkToken(tool, cid, plan, confirmation.confirmToken);
-    if (plan.critical.length && !confirmation.confirmCritical) {
+    const byClick = this.asksItself(tool, confirmation);
+    const refusal = byClick && (await this.click(cid, name, plan, confirmation));
+    if (refusal) return { ...where, ...refusal };
+    if (!byClick && plan.critical.length && !confirmation.confirmCritical) {
       throw new Refused(`Nothing was changed. ${plan.critical.join(" ")} Ask the user, then repeat with confirm_critical=true.`);
     }
     await this.access.decide(cid, true, name, newOwn);
-    await this.record(tool, cid, plan.changes, { account_name: name || null });
+    await this.record(tool, cid, plan.changes, { account_name: name || null, ...(byClick ? { approved_by: "click" } : {}) });
     return { ...where, mode: "executed", message: "These limits apply to this account from now on.", changes, limits: await this.limits(cid) };
   }
 

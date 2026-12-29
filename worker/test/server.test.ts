@@ -261,6 +261,75 @@ test("unlock, change a budget and undo it, all in the database", async () => {
   assert.equal((await tool(colleague.access, "recent_changes")).changes.length, changes.length + 2, "the log is shared");
 });
 
+/** One request in the version of 2026-07-28, from an app that can ask the user (unless abilities say otherwise) */
+const modern = (token: string, method: string, params: any = {}, { abilities = { elicitation: {} } as object, headers = {} } = {}) =>
+  call("/mcp", json({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": abilities } } },
+    { authorization: `Bearer ${token}`, "mcp-protocol-version": "2026-07-28", "mcp-method": method, ...(params.name ? { "mcp-name": params.name } : {}), ...headers }));
+
+test("the protocol of 2026-07-28, next to the older ones", async () => {
+  const { access } = await signIn();
+  const { result }: any = await (await modern(access, "server/discover")).json();
+  assert.deepEqual([result.resultType, result.supportedVersions[0], result.supportedVersions.includes("2025-11-25")], ["complete", "2026-07-28", true]);
+  const list: any = await (await modern(access, "tools/list")).json();
+  assert.deepEqual([list.result.tools.length, list.result.resultType, list.result.cacheScope], [36, "complete", "private"]);
+  const refused = async (answer: Response) => [answer.status, ((await answer.json()) as any).error.code];
+  assert.deepEqual(await refused(await modern(access, "ping")), [404, -32601]);
+  assert.deepEqual(await refused(await modern(access, "tools/list", {}, { headers: { "mcp-method": "tools/call" } })), [400, -32020]);
+  assert.deepEqual(await refused(await rpc(access, "tools/list", { _meta: { "io.modelcontextprotocol/protocolVersion": "2099-01-01" } })), [400, -32022]);
+  assert.deepEqual(await refused(await rpc(access, "tools/list", { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } })), [400, -32602]);
+});
+
+test("where the app can ask, only a click makes the change", async () => {
+  google.person = { sub: "u3", email: "me@example.com", email_verified: true };
+  const { access } = await signIn();
+  const send = async (name: string, args: object, more: object = {}, abilities?: object) =>
+    ((await (await modern(access, "tools/call", { name, arguments: args, ...more }, { abilities })).json()) as any).result;
+  const read = (result: any) => (result.isError ? result.content[0].text : JSON.parse(result.content[0].text));
+  const answer = (action: string, content = {}) => ({ approval: { action, content } });
+
+  const account = { customer_id: "123-456-7890" };
+  const unlock = { ...account, confirm: true, confirm_token: read(await send("unlock_account", account)).confirm_token };
+  const asked = await send("unlock_account", unlock);
+  assert.deepEqual([asked.resultType, asked.content], ["input_required", undefined]);
+  assert.equal(read(await send("unlock_account", unlock, { inputResponses: answer("accept"), requestState: asked.requestState })).mode, "executed");
+
+  const change = { campaign_id: "555", daily_amount: 50 };
+  const dry = read(await send("set_campaign_budget", change));
+  assert.match(dry.next_step, /only their click/);
+  const go = { ...change, confirm: true, confirm_token: dry.confirm_token };
+  const question = await send("set_campaign_budget", go);
+  const { params } = question.inputRequests.approval;
+  assert.match(params.message, /'Fjord Coffee' \(123-456-7890\).*from 40\.00 EUR to 50\.00 EUR/);
+  assert.deepEqual(params.requestedSchema, { type: "object", properties: {} });
+  const reply = (responses: object, requestState: unknown = question.requestState) => send("set_campaign_budget", go, { inputResponses: responses, requestState });
+  assert.equal((await send("set_campaign_budget", { ...go, confirm_critical: true })).resultType, "input_required", "no argument replaces the click");
+  assert.equal((await reply({})).resultType, "input_required");
+  assert.match(read(await reply(answer("decline"))).message, /declined/);
+  assert.match(read(await reply(answer("cancel"))).message, /not answered in time/);
+  assert.match(read(await reply(answer("accept"), asked.requestState)), /belongs to another change/);
+  assert.match(read(await reply(answer("accept"), "1.forged")), /belongs to another change/);
+  assert.equal(google.budget, 40_000_000);
+  assert.equal(read(await reply(answer("accept"))).mode, "executed");
+  assert.equal(google.budget, 50_000_000);
+  assert.equal(read(await send("recent_changes", {})).changes[0].approved_by, "click");
+
+  // Above the limit of 100: the warning is in the question, and its box must be ticked.
+  const big = { campaign_id: "555", daily_amount: 120 };
+  const goBig = { ...big, confirm: true, confirm_token: read(await send("set_campaign_budget", big)).confirm_token };
+  const warning = await send("set_campaign_budget", goBig);
+  assert.match(warning.inputRequests.approval.params.message, /WARNING: /);
+  const bigReply = async (content: object) => read(await send("set_campaign_budget", goBig, { inputResponses: answer("accept", content), requestState: warning.requestState }));
+  assert.match((await bigReply({})).message, /did not tick/);
+  assert.equal(google.budget, 50_000_000);
+  assert.equal((await bigReply({ accept_warnings: true })).mode, "executed");
+
+  // An app that cannot ask: a yes in the chat, as before.
+  const back = read(await send("set_campaign_budget", change, {}, {}));
+  assert.match(back.next_step, /explicitly/);
+  const done = read(await send("set_campaign_budget", { ...change, confirm: true, confirm_critical: true, confirm_token: back.confirm_token }, {}, { elicitation: { url: {} } }));
+  assert.deepEqual([done.mode, google.budget], ["executed", 50_000_000]);
+});
+
 test("queries: values as in GAQL, and help with unknown fields", async () => {
   const { access } = await signIn();
   const answer = await tool(access, "run_gaql", { query: "SELECT campaign.id, campaign.name, campaign_budget.amount_micros, campaign.serving_status FROM campaign", max_rows: "5" });

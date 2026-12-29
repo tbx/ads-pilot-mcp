@@ -31,7 +31,7 @@ Für Agenturen kommt ein Risiko dazu, das kaum ein Werkzeug gezielt abfängt: **
 
 ## Die Leitplanken im Detail
 
-1. **Probelauf ist Standard.** Jede Änderung wird zuerst nur geprüft und zeigt alten und neuen Wert. Ausgeführt wird erst nach ausdrücklicher Bestätigung, innerhalb von 15 Minuten nach dem Probelauf.
+1. **Probelauf ist Standard.** Jede Änderung wird zuerst nur geprüft und zeigt alten und neuen Wert. Ausgeführt wird erst nach ausdrücklicher Bestätigung, innerhalb von 15 Minuten nach dem Probelauf. Wo die App die Frage anzeigen kann, ist das ein Klick, den nur Sie machen können, nicht Claude.
 2. **Jedes Konto wird einzeln freigeschaltet.** Zunächst kann Claude nur lesen. Sie schalten jedes Konto einmal frei, direkt im Chat. Ein Verwaltungskonto öffnet nie alle Kunden auf einmal. Im freigeschalteten Konto gilt Ihre Zugriffsebene bei Google Ads, eigene Stufen müssen Sie nicht pflegen.
 3. **Ein Profil pro Kunde.** Das Profil wird beim Start festgelegt. Jede Antwort nennt Profil und Kunden-ID.
 4. **Kein Löschen.** Kampagnen, Anzeigengruppen, Anzeigen und Keywords werden nur pausiert. Entfernen geht nur bei Dingen, die man wieder hinzufügen kann, etwa negative Keywords oder Standorte. Einzige endgültige Ausnahme: Conversion-Aktionen, nach einer zweiten Bestätigung. Jede andere protokollierte Änderung lässt sich mit einem Aufruf zurücknehmen.
@@ -79,7 +79,7 @@ Die Leitplanken gelten in jeder Version und in jeder Betriebsart.
 
 Ohne Wertung, als Orientierung:
 
-- **Googles eigener Google Ads MCP Server** ([googleads/google-ads-mcp](https://github.com/googleads/google-ads-mcp)) ist sehr gut für Auswertungen. Er schreibt bisher nur Assets und Labels.
+- **Googles eigener Google Ads MCP Server** ([googleads/google-ads-mcp](https://github.com/googleads/google-ads-mcp)) ist sehr gut für Auswertungen. Er schreibt bisher nur Assets, Labels und negative Keywords.
 - **Gehostete Dienste** im Claude-Verzeichnis, etwa Adspirer, AdCopilot oder Windsor.ai, bieten viele Plattformen und viele Funktionen. Die Konten laufen dabei über den jeweiligen Anbieter.
 - **Umfangreiche Open-Source-Server** wie [AdLoop](https://github.com/kLOsk/adloop) sind lokal und vielseitig, decken mehrere Plattformen ab und entwickeln sich schnell.
 
