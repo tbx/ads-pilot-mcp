@@ -11,6 +11,7 @@ import { ACCOUNT_LIMITS, formatId, normalizeId, type Profile, Refused } from "./
 import * as conversions from "./conversions.ts";
 import type { Emails } from "./emails.ts";
 import type { ChangeLog, Confirmation, Plan, Writer } from "./engine.ts";
+import { keywordIdeas } from "./keywords.ts";
 import { planNegativeKeywordList, planNegativeKeywords } from "./negatives.ts";
 import { planBrandExclusions, planSearchThemes, planTextAssets } from "./pmax.ts";
 import * as portfolio from "./portfolio.ts";
@@ -301,6 +302,22 @@ export const TOOLS: Tool[] = [
     },
     (ctx, a) => report(ctx, a, (cid, login) => reports.searchTermsReport(ctx.ads, cid, login, period(a),
       { campaignId: a.campaign_id, sortBy: a.sort_by, minCostWithoutConversion: a.min_cost_without_conversion, limit: a.limit }))),
+
+  read("keyword_ideas", `Keyword research with Google's Keyword Planner: new keyword ideas with average monthly searches, competition
+    and the bid range for the top of the page. Start from keywords (up to 20), a url (one page), both together,
+    or a site (a whole domain, e.g. "example.com"). Search volume depends on the place, so always give locations
+    (names or geo target IDs, up to 10; country_code such as "PT" narrows the lookup) and the language (ID, code
+    "de" or English name) the user means; ask if unclear. Without them the numbers are worldwide, for all
+    languages. min_searches leaves out rare keywords. sort_by: searches, or google_order (as Google lists them).
+    monthly=true adds the searches of each month, to see seasons. limit up to 1000. Changes nothing; to use
+    ideas, let the user choose, then add_keywords. Needs a Google Cloud project with Basic access.`,
+    {
+      keywords: optional(texts), url: optional(text), site: optional(text), locations: optional(texts), country_code: optional(text), language: optional(text),
+      search_partners: optional(flag, false), min_searches: optional(integer), sort_by: optional(oneOf("searches", "google_order"), "searches"),
+      monthly: optional(flag, false), limit: optional(integer, 50), ...ACCOUNT,
+    },
+    (ctx, a) => report(ctx, a, (cid, login) => keywordIdeas(ctx.ads, cid, login, { keywords: a.keywords ?? [], url: a.url, site: a.site, locations: a.locations ?? [],
+      countryCode: a.country_code, language: a.language, searchPartners: a.search_partners, minSearches: a.min_searches, sortBy: a.sort_by, monthly: a.monthly, limit: a.limit }))),
 
   read("pmax_channel_report", `Performance Max split by channel (Google Search, Search partners, YouTube, Discover, Maps, Display,
     Gmail, ...) with cost, clicks, conversions and conversions per conversion action. A separate split by ad
