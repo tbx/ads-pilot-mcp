@@ -93,6 +93,8 @@ class Profile:
     # Limit per account (normalized ID -> level). Accounts listed here or in allowed_customer_ids (older profiles)
     # count as unlocked, unless they are read_only or were locked in the chat.
     account_levels: dict[str, str] = field(default_factory=dict)
+    # Tools that run after a yes in the chat, without a click, e.g. for scheduled tasks. The chat cannot change this.
+    approve_in_chat: tuple[str, ...] = ()
     allowed_bidding_strategies: frozenset[str] | None = None  # None = all supported strategies
     conversion_remove_lookback_days: int = 90
     max_conversion_actions_per_call: int = 50
@@ -177,6 +179,10 @@ def profile_from_dict(name: str, data: dict, source: str) -> Profile:
     if strategies not in (None, "") and not isinstance(strategies, list):
         raise ConfigError(f"allowed_bidding_strategies in {source} must be a list, e.g. [MAXIMIZE_CONVERSIONS].")
 
+    in_chat = data.get("approve_in_chat")
+    if in_chat not in (None, "") and not isinstance(in_chat, list):
+        raise ConfigError(f"approve_in_chat in {source} must be a list of tools, e.g. [set_campaign_budget].")
+
     return Profile(
         name=name,
         auth=dict(auth),
@@ -193,6 +199,7 @@ def profile_from_dict(name: str, data: dict, source: str) -> Profile:
         max_target_cpa=optional_number("max_target_cpa"),
         max_cpc=optional_number("max_cpc"),
         account_levels=levels,
+        approve_in_chat=tuple(str(tool).strip() for tool in in_chat or []),
         allowed_bidding_strategies=frozenset(str(s).strip().upper() for s in strategies) if strategies else None,
         conversion_remove_lookback_days=int(optional_number("conversion_remove_lookback_days") or 90),
         max_conversion_actions_per_call=int(optional_number("max_conversion_actions_per_call") or 50),
