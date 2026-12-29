@@ -12,8 +12,9 @@ CREATE INDEX IF NOT EXISTS entries_expires ON entries (expires);
 CREATE TABLE IF NOT EXISTS changes (n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, value TEXT NOT NULL);
 `;
 
-/** code: finished sign-ins that Claude has not picked up yet. session: signed-in people. unlocked: per person */
-type Kind = "code" | "session" | "unlocked";
+/** code: finished sign-ins that Claude has not picked up yet. session: signed-in people. unlocked: per person.
+ * email: who gets reports about which account */
+type Kind = "code" | "session" | "unlocked" | "email";
 
 export class Store implements ChangeLog {
   #storage: DurableObjectStorage;
@@ -32,6 +33,10 @@ export class Store implements ChangeLog {
   async get<T>(kind: Kind, key: string): Promise<T | null> {
     const [value] = this.#values("SELECT value FROM entries WHERE kind = ? AND key = ? AND (expires IS NULL OR expires > ?)", kind, key, Date.now());
     return value ? this.#sealer.open<T>(value) : null;
+  }
+
+  async all<T>(kind: Kind): Promise<T[]> {
+    return Promise.all(this.#values("SELECT value FROM entries WHERE kind = ? AND (expires IS NULL OR expires > ?) ORDER BY key", kind, Date.now()).map((value) => this.#sealer.open<T>(value)));
   }
 
   /** Reads and deletes in one step, so that nobody else gets it too. */

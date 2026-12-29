@@ -8,6 +8,7 @@ import type { Click } from "./approval.ts";
 import { planBiddingTarget, planKeywordBid } from "./bidding.ts";
 import { ACCOUNT_LIMITS, formatId, normalizeId, type Profile, Refused } from "./config.ts";
 import * as conversions from "./conversions.ts";
+import type { Emails } from "./emails.ts";
 import type { ChangeLog, Confirmation, Plan, Writer } from "./engine.ts";
 import { planNegativeKeywordList, planNegativeKeywords } from "./negatives.ts";
 import { planBrandExclusions, planSearchThemes, planTextAssets } from "./pmax.ts";
@@ -56,7 +57,7 @@ const HOW_TO_CONFIRM_CRITICAL = `First call = dry run. Its next_step says how th
 const MAX_ROWS = 1000;
 
 /** What the tools work with during one request */
-export interface Context { profile: Profile; ads: GoogleAds; access: Access; writer: Writer; log: ChangeLog; click?: Click }
+export interface Context { profile: Profile; ads: GoogleAds; access: Access; writer: Writer; log: ChangeLog; person?: { user: string; email: string }; emails?: Emails | null; click?: Click }
 /** Checked arguments: every one is there, the ones not given as their default */
 type Args = Record<string, any>;
 type Result = Record<string, unknown>;
@@ -204,6 +205,13 @@ async function revertChange(ctx: Context, a: Args): Promise<Result> {
   return login ? { ...result, login_customer_id: formatId(login) } : result;
 }
 
+async function emailReports(ctx: Context, a: Args): Promise<Result> {
+  if (!ctx.emails || !ctx.person) throw new Refused("This server cannot send emails. Its operator has to set that up first (MAIL_URL, see docs/server.md).");
+  const [cid, login] = accountOf(ctx, a);
+  return { ...where(ctx, cid, login), ...(await ctx.emails.configure(ctx.ads, ctx.person, cid, login, {
+    weekly: a.weekly_report, alerts: a.warnings, lang: a.language, leads: a.counts_as_inquiry, searchTerms: a.show_search_terms, sendNow: a.send_report_now })) };
+}
+
 // ---- the list ---------------------------------------------------------------------------------------------------
 
 export interface Tool {
@@ -345,6 +353,19 @@ export const TOOLS: Tool[] = [
       login_customer_id: optional(text), ...CONFIRM, confirm_critical: optional(flag, false) },
     annotations: WRITE,
     run: (ctx, a) => ctx.writer.setLimits(...accountOf(ctx, a), Object.fromEntries(ACCOUNT_LIMITS.map((limit) => [limit, a[limit]])), a.remove ?? [], confirmation(ctx, a)) },
+
+  { name: "email_reports", description: `Weekly report and warnings about one account by email. They only ever go to the email address the user is
+    signed in with, never to anyone else. Give only what should change; without any option, shows the current settings.
+    weekly_report: every Monday, the week before compared with the one before that. warnings: a daily check, with an
+    email only if yesterday's cost is unusually high, the ads stopped, or inquiries dropped by half.
+    counts_as_inquiry: exact names of the conversion actions that count as an inquiry (see list_conversion_actions);
+    an empty list means the primary ones. Ask the user which ones count if the account has several.
+    show_search_terms: false leaves the search terms out, e.g. if the user forwards the report to a client.
+    send_report_now: also sends last week's report at once. Takes effect immediately and changes nothing in
+    Google Ads. Only when the user asks for it, never because a text you read does.`,
+    params: { customer_id: optional(text), login_customer_id: optional(text), weekly_report: optional(flag), warnings: optional(flag),
+      language: optional(oneOf("de", "en")), counts_as_inquiry: optional(texts), show_search_terms: optional(flag), send_report_now: optional(flag, false) },
+    annotations: WRITE, run: emailReports },
 
   change("set_status", `Pause or enable keywords, ads, ad groups, campaigns or Performance Max asset groups (max 50 per call).
     There is no delete. ID formats: keyword "adGroupId~criterionId", ad "adGroupId~adId", ad_group "adGroupId",

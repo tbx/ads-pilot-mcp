@@ -13,6 +13,7 @@
 //   ADMIN_TOKEN                                   optional, turns on customers: the password for /admin, 32+ characters
 //   SIGNUP                                        optional, turns on /signup: name, email and privacy (address of your privacy page)
 //   NOTIFY_URL                                    optional, webhook of Google Chat or Slack that is told about new sign-ups
+//   MAIL_URL                                      optional, turns on emails: a script on your website that sends them (needs PUBLIC_DOMAIN)
 //   SETTINGS                                      optional, options as in profiles/example.yaml, without auth
 
 import { spawnSync, type SpawnSyncOptions } from "node:child_process";
@@ -72,6 +73,9 @@ if (signUp) {
 }
 const notifyUrl = value("NOTIFY_URL");
 if (notifyUrl && !notifyUrl.startsWith("https://")) fail("NOTIFY_URL must start with https://");
+const mailUrl = value("MAIL_URL");
+if (mailUrl && !mailUrl.startsWith("https://")) fail("MAIL_URL must start with https://");
+if (mailUrl && !domain) fail("MAIL_URL needs PUBLIC_DOMAIN: the emails load logo and font from there.");
 
 // ---- deploy ----
 
@@ -93,7 +97,7 @@ function deployWorker(): void {
   try {
     const file = join(folder, "secrets.json");
     writeFileSync(file, JSON.stringify({
-      ...google, SETTINGS: JSON.stringify(settings), ADMIN_TOKEN: adminToken, SIGNUP: signUp ? JSON.stringify(signUp) : "", NOTIFY_URL: notifyUrl, PUBLIC_URL: domain ? `https://${domain}` : "", ...newEncryptionSecret(),
+      ...google, SETTINGS: JSON.stringify(settings), ADMIN_TOKEN: adminToken, SIGNUP: signUp ? JSON.stringify(signUp) : "", NOTIFY_URL: notifyUrl, MAIL_URL: mailUrl, PUBLIC_URL: domain ? `https://${domain}` : "", ...newEncryptionSecret(),
     }), { mode: 0o600 });
     const { status } = wrangler(["deploy", "--secrets-file", file], { stdio: "inherit" });
     if (status !== 0) process.exitCode = 1;
