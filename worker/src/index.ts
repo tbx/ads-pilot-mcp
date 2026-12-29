@@ -4,6 +4,7 @@
 //
 //   /mcp            the operator's own server
 //   /c/<name>/mcp   one customer's server: own database, own keys, own Google Cloud project
+//   /upload         where people add images for their ads, with a link from the chat (also /c/<name>/upload)
 //   /admin          add, block and remove customers (only with ADMIN_TOKEN)
 //   /signup         where people ask for the operator's service (only with SIGNUP), then /account
 //   /mail/          the script that sends our emails collects them here (only with MAIL_URL), plus logo and font
@@ -83,7 +84,7 @@ function splitPath(pathname: string): [string | null, string | null] {
   const discovery = DISCOVERY.exec(pathname);
   if (discovery) return [discovery[2] ?? null, discovery[1]];
   const [, name = null, path] = /^(?:\/c\/([a-z0-9-]+))?(\/.*)$/.exec(pathname) ?? [];
-  return [name, path === "/mcp" || SIGN_IN_PATHS.includes(path) ? path : null];
+  return [name, path === "/mcp" || path === "/upload" || SIGN_IN_PATHS.includes(path) ? path : null];
 }
 
 async function tooMany(request: Request, env: Env): Promise<Response | null> {
