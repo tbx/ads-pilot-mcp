@@ -77,6 +77,7 @@ export class FakeGoogle {
     if (path.endsWith("googleAdsFields:search")) return Response.json({ results: [{ name: "campaign.start_date_time" }, { name: "campaign.name" }] });
     if (!path.endsWith("googleAds:searchStream")) return failure({ requestError: "UNKNOWN" }, "Not in the fake account");
     if (body.query.includes("campaign.start_date ")) return failure({ queryError: "UNRECOGNIZED_FIELD" }, "Unrecognized field in the query: 'campaign.start_date'.");
+    if (body.query.includes("FROM change_event")) return Response.json([]);
     // The way the REST API answers: camelCase, 64 bit numbers as text, fields without a value left out
     return Response.json([{ results: [{
       customer: { resourceName: `customers/${ACCOUNT}`, id: ACCOUNT, descriptiveName: "Fjord Coffee", currencyCode: "EUR", manager: false, status: "ENABLED" },

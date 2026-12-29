@@ -26,6 +26,8 @@ export type Block =
   | { type: "heading"; text: string }
   | { type: "figures"; items: { label: string; value: string; change?: string; tone?: Tone }[] }
   | { type: "notice"; title: string; text: string; tone: Tone }
+  /** A framed part with its own small title, a list, and a conclusion below */
+  | { type: "card"; title: string; small?: string; items: string[]; result?: string; verdict?: string; tone?: Tone }
   | { type: "rows"; items: [label: string, value: string][] }
   /** The first column is text, all others are aligned to the right unless listed in left */
   | { type: "table"; head: string[]; rows: Cell[][]; left?: number[]; empty?: string }
@@ -93,6 +95,12 @@ ${change ? `<div ${color(tone ?? "muted")}font-size:14px;line-height:1.4">${safe
     case "notice": return `<div class="soft" style="background:${LIGHT.soft};border-left:4px solid ${block.tone === "bad" ? "#d2332f" : BRAND};border-radius:4px;padding:16px 18px;margin:0 0 12px">
 <div ${color("fg")}font-size:17px;font-weight:700;line-height:1.4">${safe(block.title)}</div>
 <div ${color("fg")}font-size:16px;line-height:1.5;margin-top:4px">${safe(block.text)}</div></div>`;
+    case "card": return `<div class="soft" style="background:${LIGHT.soft};border-radius:4px;padding:16px 18px;margin:0 0 12px">
+<div ${color("fg")}font-size:17px;font-weight:700;line-height:1.4">${safe(block.title)}</div>
+${block.small ? `<div ${color("muted")}font-size:14px;line-height:1.4">${safe(block.small)}</div>` : ""}
+<ul ${color("fg")}margin:10px 0 0;padding:0 0 0 18px;font-size:15px;line-height:1.45">${block.items.map((item) => `<li style="margin:0 0 4px;word-break:break-word">${safe(item)}</li>`).join("")}</ul>
+${block.result ? `<div class="fg line" style="color:${LIGHT.fg};border-top:1px solid ${LIGHT.line};margin-top:12px;padding-top:12px;font-size:15px;line-height:1.5">${safe(block.result)}</div>` : ""}
+${block.verdict ? `<div ${color(block.tone ?? "muted")}font-size:15px;line-height:1.5;margin-top:4px">${safe(block.verdict)}</div>` : ""}</div>`;
     case "rows": return table(block.items.map(([label, value]) => `<tr>
 <td class="muted line" valign="top" style="color:${LIGHT.muted};border-top:1px solid ${LIGHT.line};padding:12px 16px 12px 0;font-size:14px;line-height:1.5;white-space:nowrap">${safe(label)}</td>
 <td class="fg line" width="100%" valign="top" style="color:${LIGHT.fg};border-top:1px solid ${LIGHT.line};padding:12px 0;font-size:16px;line-height:1.4;word-break:break-word">${safe(value)}</td></tr>`).join(""));
@@ -116,6 +124,8 @@ function blockText(block: Block): string {
     case "heading": return `\n${block.text.toUpperCase()}`;
     case "figures": return block.items.map(({ label, value, change }) => `${label}: ${value}${change ? ` (${change})` : ""}`).join("\n");
     case "notice": return `! ${block.title}\n  ${block.text}`;
+    case "card": return [`* ${block.title}${block.small ? ` (${block.small})` : ""}`, ...block.items.map((item) => `  - ${item}`),
+      ...[block.result, block.verdict].filter(Boolean).map((text) => `  ${text}`)].join("\n");
     case "rows": return block.items.map(([label, value]) => `${label}: ${value}`).join("\n");
     case "table": return block.rows.map((row) => row.map(({ text, small }, i) => `${i ? `${block.head[i]}: ` : ""}${text}${small ? ` (${small})` : ""}`).join(" | ")).join("\n") || (block.empty ?? "");
     case "list": return block.items.map((item) => `- ${item}`).join("\n");
