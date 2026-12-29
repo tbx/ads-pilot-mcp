@@ -36,7 +36,10 @@ jobs:
           ALLOWED_USERS: ${{ secrets.ALLOWED_USERS }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
           SETTINGS: ${{ secrets.SETTINGS }}
-          SIGNUP: ${{ vars.SIGNUP }}
+          # The original repository offers the service of its author. Forks: only with their own variable.
+          SIGNUP: >-
+            ${{ vars.SIGNUP || (github.repository == 'tbx/ads-pilot-mcp'
+            && '{"name":"Tobias Leingruber","email":"tobias@leingruber.com","privacy":"https://leingruber.com/privacy/"}') || '' }}
           NOTIFY_URL: ${{ secrets.NOTIFY_URL }}
           PUBLIC_DOMAIN: ${{ vars.PUBLIC_DOMAIN }}
           WRANGLER_SEND_METRICS: "false"
