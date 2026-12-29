@@ -117,7 +117,7 @@ async function conflicts(ads: GoogleAds, cid: string, login: string | null, targ
 
 // ---- add and remove -------------------------------------------------------------------
 
-function cleanKeywords(keywords: Keyword[], limit: number): Keyword[] {
+export function cleanKeywords(keywords: Keyword[], limit: number): Keyword[] {
   if (!keywords.length) throw new Refused("Give at least one keyword.");
   if (keywords.length > limit) {
     throw new Refused(`${keywords.length} keywords, but this profile allows at most ${limit} per call (max_negative_keywords_per_call). ` +
