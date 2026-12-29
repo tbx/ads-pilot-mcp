@@ -15,7 +15,7 @@ import type { Store } from "./store.ts";
 
 const ADS_SCOPE = "https://www.googleapis.com/auth/adwords";
 const GOOGLE_SCOPES = `openid https://www.googleapis.com/auth/userinfo.email ${ADS_SCOPE}`;
-const GOOGLE_SIGN_IN = "https://accounts.google.com/o/oauth2/v2/auth";
+export const GOOGLE_SIGN_IN = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
 
 /** Where a finished sign-in may be sent: Claude, and Claude Code on the same computer (any port) */
@@ -322,7 +322,7 @@ export class SignIn {
 
 // ---- helpers ----
 
-const redirect = (location: string) => new Response(null, { status: 302, headers: { location, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+export const redirect = (location: string) => new Response(null, { status: 302, headers: { location, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
 
 const cookieOf = (request: Request): string | null => new RegExp(`(?:^|; )${COOKIE}=([\\w-]{43})(?:;|$)`).exec(request.headers.get("cookie") ?? "")?.[1] ?? null;
 
@@ -331,7 +331,7 @@ const withoutPort = (uri: unknown): string => String(uri).replace(/^(http:\/\/(?
 
 const tokensFrom = (answer: any): GoogleTokens => ({ access: answer.access_token, expires: Date.now() + Number(answer.expires_in ?? 3600) * 1000, refresh: answer.refresh_token ?? "" });
 
-function claimsOf(idToken: string): any {
+export function claimsOf(idToken: string): any {
   try {
     const base64 = idToken.split(".")[1].replaceAll("-", "+").replaceAll("_", "/");
     return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))));
@@ -340,7 +340,7 @@ function claimsOf(idToken: string): any {
   }
 }
 
-async function askGoogle(form: Record<string, string>): Promise<any> {
+export async function askGoogle(form: Record<string, string>): Promise<any> {
   try {
     const response = await fetch(GOOGLE_TOKEN, { method: "POST", body: new URLSearchParams(form), signal: AbortSignal.timeout(8000) });
     return await response.json();

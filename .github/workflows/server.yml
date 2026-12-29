@@ -36,5 +36,7 @@ jobs:
           ALLOWED_USERS: ${{ secrets.ALLOWED_USERS }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
           SETTINGS: ${{ secrets.SETTINGS }}
+          SIGNUP: ${{ vars.SIGNUP }}
+          NOTIFY_URL: ${{ secrets.NOTIFY_URL }}
           PUBLIC_DOMAIN: ${{ vars.PUBLIC_DOMAIN }}
           WRANGLER_SEND_METRICS: "false"

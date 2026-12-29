@@ -29,9 +29,9 @@ const STYLE = `
   [hidden] { display: none !important; }
 `;
 
-const shell = (nonce: string, title: string, body: string, script = "") => `<!doctype html>
-<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex"><title>${title}</title><style nonce="${nonce}">${STYLE}</style></head>
+export const shell = (nonce: string, title: string, body: string, script = "", lang = "de", style = "") => `<!doctype html>
+<html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>${title}</title><style nonce="${nonce}">${STYLE}${style}</style></head>
 <body><main>${body}</main>${script && `<script nonce="${nonce}">${script}</script>`}</body></html>`;
 
 /** A page as an answer. It may only use its own style and script. */

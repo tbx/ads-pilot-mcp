@@ -11,6 +11,8 @@
 //                                                 (leave out these three for a server that only has customers)
 //   PUBLIC_DOMAIN                                 optional own subdomain, e.g. ads.example.com
 //   ADMIN_TOKEN                                   optional, turns on customers: the password for /admin, 32+ characters
+//   SIGNUP                                        optional, turns on /signup: name, email and privacy (address of your privacy page)
+//   NOTIFY_URL                                    optional, webhook of Google Chat or Slack that is told about new sign-ups
 //   SETTINGS                                      optional, options as in profiles/example.yaml, without auth
 
 import { spawnSync, type SpawnSyncOptions } from "node:child_process";
@@ -56,6 +58,21 @@ try {
   fail(`SETTINGS: ${(error as Error).message}`);
 }
 
+let signUp: Record<string, unknown> | null = null;
+try {
+  signUp = parse(value("SIGNUP"));
+} catch (error) {
+  fail(`SIGNUP: ${(error as Error).message}`);
+}
+if (signUp) {
+  if (!ownServer) fail("SIGNUP needs GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and ALLOWED_USERS.");
+  if (!["name", "email", "privacy"].every((key) => typeof signUp![key] === "string") || !/^https:\/\//.test(String(signUp.privacy))) {
+    fail("SIGNUP needs three lines: name, email and privacy (starting with https://).");
+  }
+}
+const notifyUrl = value("NOTIFY_URL");
+if (notifyUrl && !notifyUrl.startsWith("https://")) fail("NOTIFY_URL must start with https://");
+
 // ---- deploy ----
 
 const wrangler = (args: string[], options: SpawnSyncOptions = {}) => spawnSync(WRANGLER, args, { encoding: "utf8", ...options });
@@ -76,7 +93,7 @@ function deployWorker(): void {
   try {
     const file = join(folder, "secrets.json");
     writeFileSync(file, JSON.stringify({
-      ...google, SETTINGS: JSON.stringify(settings), ADMIN_TOKEN: adminToken, PUBLIC_URL: domain ? `https://${domain}` : "", ...newEncryptionSecret(),
+      ...google, SETTINGS: JSON.stringify(settings), ADMIN_TOKEN: adminToken, SIGNUP: signUp ? JSON.stringify(signUp) : "", NOTIFY_URL: notifyUrl, PUBLIC_URL: domain ? `https://${domain}` : "", ...newEncryptionSecret(),
     }), { mode: 0o600 });
     const { status } = wrangler(["deploy", "--secrets-file", file], { stdio: "inherit" });
     if (status !== 0) process.exitCode = 1;
