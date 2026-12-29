@@ -13,8 +13,8 @@ CREATE TABLE IF NOT EXISTS changes (n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NU
 `;
 
 /** code: finished sign-ins that Claude has not picked up yet. session: signed-in people. unlocked: per person.
- * email: who gets reports about which account. upload: links for images, by the digest of their code */
-type Kind = "code" | "session" | "unlocked" | "email" | "upload";
+ * email: who gets reports about which account. history: changes from Google for the next monthly report. upload: links for images, by the digest of their code */
+type Kind = "code" | "session" | "unlocked" | "email" | "history" | "upload";
 
 export class Store implements ChangeLog {
   #storage: DurableObjectStorage;
@@ -80,5 +80,16 @@ export class Store implements ChangeLog {
 
   async recent(limit: number): Promise<LogEntry[]> {
     return Promise.all(this.#values("SELECT value FROM changes ORDER BY n DESC LIMIT ?", limit).map((value) => this.#sealer.open<LogEntry>(value)));
+  }
+
+  /** Everything since that time (ISO), oldest first */
+  async since(time: string): Promise<LogEntry[]> {
+    const found: LogEntry[] = [];
+    for (let skip = 0; ; skip += 500) {
+      const values = this.#values("SELECT value FROM changes ORDER BY n DESC LIMIT 500 OFFSET ?", skip);
+      const entries = await Promise.all(values.map((value) => this.#sealer.open<LogEntry>(value)));
+      found.push(...entries.filter((entry) => entry.time >= time));
+      if (entries.length < 500 || entries.at(-1)!.time < time) return found.reverse();
+    }
   }
 }

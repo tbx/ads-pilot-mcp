@@ -28,6 +28,20 @@ export interface FieldInfo {
   enum_values: string[]; selectable_with: string[];
 }
 
+/** One request to the Keyword Planner, with exactly one seed */
+export interface KeywordIdeasRequest {
+  keywordSeed?: { keywords: string[] }; urlSeed?: { url: string }; keywordAndUrlSeed?: { keywords: string[]; url: string }; siteSeed?: { site: string };
+  geoTargetConstants: string[]; language?: string; keywordPlanNetwork: "GOOGLE_SEARCH" | "GOOGLE_SEARCH_AND_PARTNERS"; pageSize: number;
+}
+/** As Google sends it: 64 bit numbers as text, values it does not have left out */
+export interface KeywordIdea {
+  text: string; closeVariants?: string[];
+  keywordIdeaMetrics?: {
+    avgMonthlySearches?: string; competition?: string; competitionIndex?: string; lowTopOfPageBidMicros?: string; highTopOfPageBidMicros?: string;
+    monthlySearchVolumes?: { year: string; month: string; monthlySearches?: string }[];
+  };
+}
+
 export interface GoogleAds {
   /** Runs a GAQL query. Returns [rows, truncated]. */
   search(cid: string, query: string, login: string | null, maxRows?: number): Promise<[Row[], boolean]>;
@@ -37,6 +51,8 @@ export interface GoogleAds {
   currency(cid: string, login: string | null): Promise<string>;
   accountInfo(cid: string, login: string | null): Promise<AccountInfo>;
   suggestGeoTargets(names: string[], countryCode: string | null): Promise<Record<string, GeoTarget[]>>;
+  /** total: how many ideas Google has, also beyond this page */
+  keywordIdeas(cid: string, request: KeywordIdeasRequest, login: string | null): Promise<{ ideas: KeywordIdea[]; total: number }>;
 }
 
 // Short explanations in plain words, matched against the name of the error code.
@@ -163,6 +179,12 @@ export class RestAds implements GoogleAds {
       (found[searchTerm] ??= []).push({ id: String(geo.id), name: geo.name, canonical_name: geo.canonicalName, type: geo.targetType, status: geo.status });
     }
     return found;
+  }
+
+  async keywordIdeas(cid: string, request: KeywordIdeasRequest, login: string | null): Promise<{ ideas: KeywordIdea[]; total: number }> {
+    const answer = await this.#call(`customers/${cid}:generateKeywordIdeas`, request, login);
+    const ideas: KeywordIdea[] = answer.results ?? [];
+    return { ideas, total: Math.max(Number(answer.totalSize ?? 0), ideas.length) };
   }
 }
 

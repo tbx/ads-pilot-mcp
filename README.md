@@ -22,11 +22,12 @@ Small and local: the server runs on your own machine with your own Google Cloud 
 | `describe_resource` | Fields, segments, metrics and enum values of a resource, to write GAQL that works |
 | `campaign_overview` | Campaigns with type, status, budget, bid strategy, cost, clicks, conversions, cost per conversion |
 | `search_terms_report` | Search terms of Search and Performance Max, e.g. "cost over X without conversion" |
+| `keyword_ideas` | Server only so far: keyword research with search volume, competition and bid range, from keywords, a page or a whole site. Needs [Basic access](docs/server.md#keyword-research) |
 | `pmax_channel_report` | Performance Max by channel (Search, YouTube, Discover, Maps, ...) with conversions per action |
 | `targeting_overview` | Locations, languages, networks, location assets per campaign; warns about campaigns running worldwide |
 | `list_conversion_actions` | Conversion actions with type, status, primary or secondary, counting, value, windows, conversions, and whether ads-pilot can change them |
 | `list_bidding_strategies` | Portfolio bid strategies with targets, campaigns, budgets and Google's status per campaign |
-| `email_reports` | Weekly report and warnings by email, for yourself, per account ([server](docs/server.md#weekly-report-and-warnings-by-email) only) |
+| `email_reports` | Weekly report, monthly report for clients and warnings by email, to yourself, per account ([server](docs/server.md#reports-and-warnings-by-email) only) |
 | `list_images` | Server only so far: images in the account, with their size and what they can be used as |
 | `recent_changes` | Latest executed changes from the change log, with their `change_id` |
 
