@@ -1,6 +1,6 @@
 // Copyright (C) 2026 Tobias Leingruber
 // SPDX-License-Identifier: AGPL-3.0-only
-// Weekly report and warnings by email, per account. Each person turns them on for themselves in the chat (email_reports),
+// Weekly report, monthly report (monthly.ts) and warnings by email, per account. Each person turns them on for themselves in the chat (email_reports),
 // and they only go to the address that person signed in with. The numbers are read with that person's Google sign-in.
 //
 // The clock (index.ts) calls sendDue() every hour. Days and weeks are those of the account's own time zone.
@@ -8,8 +8,11 @@
 import { AdsError, type GoogleAds, RestAds } from "./ads.ts";
 import { formatId, Refused } from "./config.ts";
 import { type Row, unique } from "./format.ts";
-import { type Block, type Cell, compose, type Content, type Lang, type Mail, type Tone } from "./mail.ts";
+import { type Block, type Cell, compose, type Content, type Lang, type Mail } from "./mail.ts";
+import { historyFrom, type History, isMonth, monthBefore, monthlyReport, readMonth } from "./monthly.ts";
 import type { SignIn } from "./oauth.ts";
+import { type Account, addDays, between, campaignTable, costOf, figures, footer, leadsIn, localTime, mondayOf, per, readAccount, sum, type Totals,
+  weekday, weekNumber, type Words, words } from "./report-parts.ts";
 import type { Store } from "./store.ts";
 
 /** What one person wants to get about one account */
@@ -19,8 +22,10 @@ export interface Subscription {
   /** Names of the conversion actions that count as inquiries. Empty: the primary ones, as in Google Ads */
   leads: string[];
   searchTerms: boolean;
-  /** Monday of the last week reported, and the last day checked */
-  lastWeek?: string; lastDay?: string;
+  /** Every month. Missing in settings from before the monthly report */
+  monthly?: boolean;
+  /** Monday of the last week reported, the last day checked, and the last month reported (YYYY-MM) */
+  lastWeek?: string; lastDay?: string; lastMonth?: string;
   /** Kind of warning -> day it was last sent */
   warned?: Record<string, string>;
   /** Failed attempts today, so that a broken mail server does not get the same email all day */
@@ -31,78 +36,22 @@ export interface Subscription {
 
 const REPORT_HOUR = 7;
 const ALERT_HOUR = 8;
+/** Not on the 1st: Google adds many inquiries a day or two later. */
+const MONTH_DAY = 3;
+/** From this day on, the change history of the month so far is kept, because Google only shows 30 days of it. */
+const KEEP_DAY = 15;
 const MAX_TRIES = 3;
 const MAX_ROWS = 40; // inquiries shown one by one
-const MAX_CAMPAIGNS = 15;
-
-// ---- days ---------------------------------------------------------------------------------------------------
-
-const DAY = 864e5;
-export const addDays = (day: string, days: number): string => new Date(Date.parse(day) + days * DAY).toISOString().slice(0, 10);
-/** 0 = Monday */
-const weekday = (day: string): number => (new Date(day).getUTCDay() + 6) % 7;
-const mondayOf = (day: string): string => addDays(day, -weekday(day));
-
-export function localTime(now: number, timeZone: string): { day: string; hour: number } {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hourCycle: "h23" })
-    .formatToParts(now).map(({ type, value }) => [type, value]));
-  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
-}
-
-/** ISO 8601: the week belongs to the year its Thursday is in. */
-function weekNumber(monday: string): number {
-  const thursday = addDays(monday, 3);
-  return 1 + Math.floor((Date.parse(thursday) - Date.parse(`${thursday.slice(0, 4)}-01-01`)) / (7 * DAY));
-}
-
-// ---- words and numbers -----------------------------------------------------------------------------------------
-
-export function words(lang: Lang, currency: string) {
-  const locale = lang === "de" ? "de-DE" : "en-GB";
-  const amount = (digits: number) => new Intl.NumberFormat(locale, { style: "currency", currency, maximumFractionDigits: digits, minimumFractionDigits: digits });
-  const date = (options: Intl.DateTimeFormatOptions) => { const f = new Intl.DateTimeFormat(locale, { timeZone: "UTC", ...options }); return (day: string) => f.format(Date.parse(day)); };
-  const count = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
-  const percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0, signDisplay: "exceptZero" });
-  return {
-    t: (en: string, de: string) => (lang === "de" ? de : en),
-    /** Cents only for small amounts, where they matter */
-    money: (value: number) => amount(value < 20 && currency !== "JPY" ? 2 : 0).format(value),
-    count: (value: number) => count.format(value),
-    percent: (now: number, before: number) => percent.format((now - before) / before),
-    shortDay: (day: string) => `${date({ weekday: "short" })(day).replace(".", "")} ${date({ day: "2-digit", month: "2-digit" })(day)}`,
-    monthOf: date({ month: "long" }),
-    longDay: date({ weekday: "long", day: "numeric", month: "long" }),
-    fullDate: date({ day: "numeric", month: "long", year: "numeric" }),
-    dayMonth: date({ day: "numeric", month: "long" }),
-    quote: (text: string) => (lang === "de" ? `„${text}“` : `"${text}"`),
-  };
-}
-type Words = ReturnType<typeof words>;
 
 // ---- reading ---------------------------------------------------------------------------------------------------
 
-interface Account { name: string; currency: string; timeZone: string }
 interface Campaign { id: string; name: string; cost: number; clicks: number; leads: number; costBefore: number; leadsBefore: number }
 interface Inquiry { day: string; action: string; campaign: string; count: number; term: string | null; keyword: string | null }
 export interface Week {
   account: Account; cid: string; monday: string;
-  now: { cost: number; clicks: number; leads: number }; before: { cost: number; clicks: number; leads: number };
+  now: Totals; before: Totals;
   campaigns: Campaign[]; inquiries: Inquiry[]; others: { action: string; count: number }[];
   wasted: { term: string; cost: number }[];
-}
-
-const between = (from: string, to: string) => `segments.date BETWEEN '${from}' AND '${to}'`;
-const costOf = (row: Row): number => (row["metrics.cost_micros"] ?? 0) / 1e6;
-/** How many inquiries a row stands for. The rest of its conversions does not count. */
-const leadsIn = (row: Row, leads: string[]): number =>
-  leads.length ? (leads.includes(row["segments.conversion_action_name"]) ? row["metrics.all_conversions"] ?? 0 : 0) : row["metrics.conversions"] ?? 0;
-const sum = <T>(items: T[], value: (item: T) => number) => items.reduce((total, item) => total + value(item), 0);
-
-export async function readAccount(ads: GoogleAds, cid: string, login: string | null): Promise<Account> {
-  const [[row]] = await ads.search(cid, "SELECT customer.descriptive_name, customer.currency_code, customer.time_zone, customer.manager FROM customer LIMIT 1", login, 1);
-  if (!row) throw new AdsError("Google returned no details for this account.");
-  if (row["customer.manager"]) throw new Refused("This is a manager account. Reports and warnings work per client account.");
-  return { name: row["customer.descriptive_name"] || formatId(cid), currency: row["customer.currency_code"] ?? "EUR", timeZone: row["customer.time_zone"] ?? "UTC" };
 }
 
 const CONVERSIONS = "segments.date, segments.conversion_action_name, campaign.id, campaign.name, metrics.conversions, metrics.all_conversions";
@@ -175,8 +124,6 @@ export async function readWeek(ads: GoogleAds, account: Account, { cid, login, l
 
 // ---- weekly report ------------------------------------------------------------------------------------------------
 
-const per = (cost: number, leads: number): number | null => (leads > 0 ? cost / leads : null);
-
 /** Only statements that follow from the numbers. Reasons and plans are for people. */
 function findings({ now, before, campaigns, wasted }: Week, { t, money, count, percent, quote }: Words): { good: string[]; open: string[] } {
   const [good, open]: [string[], string[]] = [[], []];
@@ -206,42 +153,20 @@ function findings({ now, before, campaigns, wasted }: Week, { t, money, count, p
   return { good, open };
 }
 
-const footer = (t: Words["t"], email: string) => t(
-  `This email goes to ${email} because it was turned on in Ads-Pilot. To change or stop it, tell Claude, for example: "Turn off the weekly report for this account."`,
-  `Diese E-Mail geht an ${email}, weil sie in Ads-Pilot eingeschaltet wurde. Zum Ändern oder Abschalten genügt ein Satz an Claude, zum Beispiel: „Schalte den Wochenbericht für dieses Konto ab.“`);
-
 export function weeklyReport(week: Week, { lang, searchTerms, email }: Pick<Subscription, "lang" | "searchTerms" | "email">): Content & { subject: string } {
   const w = words(lang, week.account.currency);
   const { t, money, count } = w;
   const { now, before, account, monday } = week;
   const sunday = addDays(monday, 6);
-  const change = (a: number, b: number, better: "up" | "down" | null): { change: string; tone: Tone } => ({
-    change: b > 0 ? t(`${w.percent(a, b)} on the week before`, `${w.percent(a, b)} zur Vorwoche`) : t("Nothing the week before", "Vorwoche: keine"),
-    tone: !b || !better || Math.abs(a / b - 1) < 0.05 ? "muted" : (a > b) === (better === "up") ? "good" : "bad",
-  });
-  const [each, eachBefore] = [per(now.cost, now.leads), per(before.cost, before.leads)];
   const { good, open } = findings(week, w);
   const shownInquiries = week.inquiries.slice(0, MAX_ROWS);
   const more = week.inquiries.length - shownInquiries.length;
   const times = (n: number) => (Math.abs(n - 1) < 0.005 ? "" : `${count(n)} × `);
 
   const blocks: Block[] = [
-    { type: "figures", items: [
-      { label: t("Inquiries", "Anfragen"), value: count(now.leads), ...change(now.leads, before.leads, "up") },
-      { label: t("Cost per inquiry", "Kosten pro Anfrage"), value: each ? money(each) : "–", ...(each && eachBefore ? change(each, eachBefore, "down") : {}) },
-      { label: t("Cost", "Kosten"), value: money(now.cost), ...change(now.cost, before.cost, null) },
-      { label: t("Clicks", "Klicks"), value: count(now.clicks), ...change(now.clicks, before.clicks, "up") },
-    ] },
-    { type: "heading", text: t("Campaigns", "Kampagnen") },
-    { type: "table", head: [t("Campaign", "Kampagne"), t("Cost", "Kosten"), t("Clicks", "Klicks"), t("Inquiries", "Anfragen")],
-      rows: week.campaigns.slice(0, MAX_CAMPAIGNS).map((c): Cell[] => [{ text: c.name }, { text: money(c.cost) }, { text: count(c.clicks) },
-        { text: count(c.leads), small: c.leads > 0 ? t(`${money(c.cost / c.leads)} each`, `je ${money(c.cost / c.leads)}`) : undefined }]),
-      empty: t("No campaign was active this week.", "In dieser Woche war keine Kampagne aktiv.") },
+    figures(w, now, before, { to: t("on the week before", "zur Vorwoche"), nothing: t("Nothing the week before", "Vorwoche: keine") }),
+    ...campaignTable(w, week.campaigns, t("No campaign was active this week.", "In dieser Woche war keine Kampagne aktiv.")),
   ];
-  if (week.campaigns.length > MAX_CAMPAIGNS) {
-    const rest = week.campaigns.length - MAX_CAMPAIGNS;
-    blocks.push({ type: "text", muted: true, text: t(`${rest} more campaigns are not listed. The totals include them.`, `${rest} weitere Kampagnen sind nicht aufgeführt, in den Summen aber enthalten.`) });
-  }
   if (good.length) blocks.push({ type: "heading", text: t("What went well", "Was gut lief") }, { type: "list", items: good });
   if (open.length) blocks.push({ type: "heading", text: t("What needs attention", "Was Aufmerksamkeit braucht") }, { type: "list", items: open });
   blocks.push({ type: "heading", text: t("All inquiries", "Alle Anfragen") }, {
@@ -356,7 +281,7 @@ function signedOutEmail({ lang, email, cid }: Subscription): Content & { subject
 
 // ---- who gets what, and when --------------------------------------------------------------------------------------------
 
-export interface Wishes { weekly: boolean | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; searchTerms: boolean | null; sendNow: boolean }
+export interface Wishes { weekly: boolean | null; monthly: boolean | null; sendMonth: string | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; searchTerms: boolean | null; sendNow: boolean }
 
 export class Emails {
   #store: Store;
@@ -383,8 +308,8 @@ export class Emails {
     const known = await this.#store.get<Subscription>("email", `${person.user}:${cid}`);
     const account = await readAccount(ads, cid, login);
     const sub: Subscription = {
-      lang: "de", weekly: false, alerts: false, leads: [], searchTerms: true, ...known, ...person, cid, login,
-      ...Object.fromEntries(Object.entries({ weekly: wishes.weekly, alerts: wishes.alerts, lang: wishes.lang, searchTerms: wishes.searchTerms }).filter(([, value]) => value !== null)),
+      lang: "de", weekly: false, monthly: false, alerts: false, leads: [], searchTerms: true, ...known, ...person, cid, login,
+      ...Object.fromEntries(Object.entries({ weekly: wishes.weekly, monthly: wishes.monthly, alerts: wishes.alerts, lang: wishes.lang, searchTerms: wishes.searchTerms }).filter(([, value]) => value !== null)),
     };
     if (wishes.leads) {
       const [actions] = await ads.search(cid, "SELECT conversion_action.name FROM conversion_action WHERE conversion_action.status = ENABLED", login, 1000);
@@ -398,20 +323,36 @@ export class Emails {
     // Starts with the next Monday and the next day, not with an email about the past right away.
     if (sub.weekly && !known?.weekly) sub.lastWeek = lastWeek;
     if (sub.alerts && !known?.alerts) sub.lastDay = addDays(day, -1);
-    if (sub.weekly || sub.alerts) await this.#save(sub);
+    if (sub.monthly && !known?.monthly) sub.lastMonth = monthBefore(Number(day.slice(8)) < MONTH_DAY ? monthBefore(day) : day);
+    if (wishes.sendMonth !== null && (!isMonth(wishes.sendMonth) || `${wishes.sendMonth}-01` >= day)) {
+      throw new Refused(`send_monthly_report must be a month with at least one finished day, like ${monthBefore(day)}.`);
+    }
+    if (sub.weekly || sub.monthly || sub.alerts) await this.#save(sub);
     else this.#store.delete("email", `${sub.user}:${cid}`);
+    if (!sub.monthly) this.#store.delete("history", `${sub.user}:${cid}`);
 
-    let sent: string | undefined;
+    const sent: string[] = [];
+    const failed = "The email could not be sent. The settings are saved. Try again later.";
+    if (wishes.sendMonth) {
+      if (!(await this.#deliver(sub, await this.#month(ads, account, sub, wishes.sendMonth, day)))) throw new AdsError(failed);
+      sent.push(`The report for ${wishes.sendMonth} is on its way to ${sub.email}.`);
+    }
     if (wishes.sendNow) {
-      if (!(await this.#deliver(sub, weeklyReport(await readWeek(ads, account, sub, lastWeek), sub)))) throw new AdsError("The email could not be sent. The settings are saved. Try again later.");
-      sent = `The report for the week from ${lastWeek} is on its way to ${sub.email}.`;
+      if (!(await this.#deliver(sub, weeklyReport(await readWeek(ads, account, sub, lastWeek), sub)))) throw new AdsError(failed);
+      sent.push(`The report for the week from ${lastWeek} is on its way to ${sub.email}.`);
     }
     return {
       account_name: account.name, goes_to: sub.email, weekly_report: sub.weekly ? `Mondays after ${REPORT_HOUR}:00 (${account.timeZone})` : false,
+      monthly_report: sub.monthly ? `on day ${MONTH_DAY} of every month after ${REPORT_HOUR}:00 (${account.timeZone})` : false,
       warnings: sub.alerts ? `daily check after ${ALERT_HOUR}:00 (${account.timeZone}), an email only if something is unusual` : false,
       language: sub.lang, counts_as_inquiry: sub.leads.length ? sub.leads : "primary conversion actions, as in the column Conversions", show_search_terms: sub.searchTerms,
-      ...(sent ? { sent } : {}),
+      ...(sent.length ? { sent: sent.join(" ") } : {}),
     };
+  }
+
+  async #month(ads: GoogleAds, account: Account, sub: Subscription, month: string, today: string) {
+    const kept = await this.#store.get<History>("history", `${sub.user}:${sub.cid}`);
+    return monthlyReport(await readMonth(ads, account, sub, month, today, this.#store, kept), sub);
   }
 
   /** Everything that is due now, for everyone on this server */
@@ -444,7 +385,12 @@ export class Emails {
     const reportDue = sub.weekly && weekday(day) <= 1 && (hour >= REPORT_HOUR || weekday(day) === 1) && (sub.lastWeek ?? "") < week;
     const yesterday = addDays(day, -1);
     const checkDue = sub.alerts && hour >= ALERT_HOUR && (sub.lastDay ?? "") < yesterday;
-    if (!reportDue && !checkDue) return;
+    const month = monthBefore(day);
+    const date = Number(day.slice(8));
+    // Two more days, in case something did not work.
+    const monthDue = sub.monthly && date >= MONTH_DAY && date <= MONTH_DAY + 2 && (hour >= REPORT_HOUR || date > MONTH_DAY) && (sub.lastMonth ?? "") < month;
+    if (sub.monthly && date >= KEEP_DAY) await this.#keepHistory(ads, sub, day);
+    if (!reportDue && !checkDue && !monthDue) return;
 
     // Counted before the attempt: if it breaks off halfway, that counts too.
     sub.tries = { day, count: sub.tries?.day === day ? sub.tries.count + 1 : 1 };
@@ -452,6 +398,10 @@ export class Emails {
     let failed = false;
     if (reportDue) {
       if (await this.#deliver(sub, weeklyReport(await readWeek(ads, account, sub, week), sub))) await this.#save(Object.assign(sub, { lastWeek: week }));
+      else failed = true;
+    }
+    if (monthDue) {
+      if (await this.#deliver(sub, await this.#month(ads, account, sub, month, day))) await this.#save(Object.assign(sub, { lastMonth: month }));
       else failed = true;
     }
     if (checkDue) {
@@ -464,5 +414,13 @@ export class Emails {
       } else failed = true;
     }
     if (!failed) await this.#save({ ...sub, tries: undefined });
+  }
+
+  /** Once a month: Google's change history of the month so far, before its first days are gone */
+  async #keepHistory(ads: GoogleAds, sub: Subscription, day: string): Promise<void> {
+    const key = `${sub.user}:${sub.cid}`;
+    if ((await this.#store.get<History>("history", key))?.month === day.slice(0, 7)) return;
+    const history = await historyFrom(ads, sub, day.slice(0, 7), day);
+    if (history) await this.#store.put("history", key, history, Date.now() + 60 * 864e5);
   }
 }
