@@ -27,7 +27,7 @@ Small and local: the server runs on your own machine with your own Google Cloud 
 | `targeting_overview` | Locations, languages, networks, location assets per campaign; warns about campaigns running worldwide |
 | `list_conversion_actions` | Conversion actions with type, status, primary or secondary, counting, value, windows, conversions, and whether ads-pilot can change them |
 | `list_bidding_strategies` | Portfolio bid strategies with targets, campaigns, budgets and Google's status per campaign |
-| `email_reports` | Weekly report and warnings by email, for yourself, per account ([server](docs/server.md#weekly-report-and-warnings-by-email) only) |
+| `email_reports` | Weekly report, monthly report for clients and warnings by email, to yourself, per account ([server](docs/server.md#reports-and-warnings-by-email) only) |
 | `recent_changes` | Latest executed changes from the change log, with their `change_id` |
 
 **Change** (every one: dry run first, then confirm; only in unlocked accounts; ⚠ = always asks a second time)
