@@ -7,9 +7,10 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { test } from "node:test";
 import type { GoogleAds } from "../src/ads.ts";
-import { Emails, findWarnings, localTime, readAccount, readWeek, type Subscription, warningEmail, weeklyReport } from "../src/emails.ts";
+import { Emails, findWarnings, readWeek, type Subscription, warningEmail, weeklyReport } from "../src/emails.ts";
 import type { Row } from "../src/format.ts";
 import { compose, type Content, type Mail } from "../src/mail.ts";
+import { localTime, readAccount } from "../src/report-parts.ts";
 
 const CID = "1234567890";
 const ORIGIN = process.env.PREVIEW_ORIGIN ?? "https://ads.example.com";
