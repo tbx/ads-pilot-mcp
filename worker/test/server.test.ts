@@ -365,6 +365,11 @@ test("only the operator sees the list, and is told about new people once", async
   const told = google.asked.filter(({ url }) => url.includes("chat.example.com"));
   assert.equal(told.length, 1);
   assert.doesNotMatch(JSON.stringify(told[0].body), /ben/i);
+  const ask = (code: string) => call("/signup/new", { headers: { "x-ads-pilot-code": code } });
+  const code = told[0].headers.get("x-ads-pilot-code")!;
+  assert.equal((await ask(randomCode())).status, 404);
+  assert.deepEqual(await (await ask(code)).json(), { name: "Ben", email: "ben@example.org", lang: "de" });
+  assert.equal((await ask(code)).status, 404, "a code works once");
   assert.equal((await ben.post({ id: "ben", action: "contacted" }, "/account/list")).status, 404);
   assert.doesNotMatch(await (await ben.open()).text(), /Anmeldungen/);
 

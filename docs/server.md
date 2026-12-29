@@ -128,7 +128,7 @@ privacy: https://example.com/privacy
 ```
 
 - **See who signed up:** open `/signup` and sign in with an address from `ALLOWED_USERS`. You then get the list instead of an account, and can mark people as contacted or delete them.
-- **Get told:** create an incoming webhook in Google Chat or Slack and add its address as secret `NOTIFY_URL`. The message only says that someone signed up, without their name.
+- **Get told:** create an incoming webhook in Google Chat or Slack and add its address as secret `NOTIFY_URL`. The message only says that someone signed up, without their name. For an email with name and address, `NOTIFY_URL` can also be a small script on your own website: it gets a code in the header `x-ads-pilot-code` and sends it in the same header to `GET /signup/new`, which returns `name`, `email` and `lang`. Each code works once, for 5 minutes.
 - **Google:** the same client as in step 2 is used, with the same redirect URI. Under **Audience** the app must be **External** and **In production**, otherwise only people of your organization or test users can sign up.
 - **Privacy:** names, email addresses and what people enter are stored encrypted. People can delete their account themselves. Mention the sign-up in your privacy policy.
 
