@@ -302,9 +302,9 @@ export async function planCampaignBudget(ads: GoogleAds, cid: string, login: str
 }
 
 /** Critical warning if the daily budgets of all active campaigns together would be above the account's limit.
- *  enable: campaigns the plan turns on. budgets: budget resource -> new daily amount. */
+ *  enable: campaigns the plan turns on. budgets: budget resource -> new daily amount. added: a new campaign, counted as if it ran. */
 export async function checkTotalBudget(ads: GoogleAds, cid: string, login: string | null, plan: Plan, limit: number | null,
-  { enable = [], budgets = {} }: { enable?: string[]; budgets?: Record<string, number> }): Promise<void> {
+  { enable = [], budgets = {}, added }: { enable?: string[]; budgets?: Record<string, number>; added?: { amount: number; currency: string } }): Promise<void> {
   if (limit === null) return;
   const [rows] = await ads.search(cid, "SELECT campaign.id, campaign.status, campaign_budget.resource_name, campaign_budget.amount_micros, " +
     "customer.currency_code FROM campaign WHERE campaign.status != 'REMOVED' AND campaign.serving_status != 'ENDED'", login, 10000);
@@ -316,9 +316,10 @@ export async function checkTotalBudget(ads: GoogleAds, cid: string, login: strin
     plan.warnings.push(`${uncounted} active budget(s) have no daily amount (e.g. a total budget for a period) and are not part of the check ` +
       "against max_total_daily_budget.");
   }
-  const total = round([...amounts].reduce((sum, [resource, amount]) => sum + (budgets[resource] ?? amount), 0));
+  const total = round([...amounts].reduce((sum, [resource, amount]) => sum + (budgets[resource] ?? amount), added?.amount ?? 0));
   if (total > limit) {
-    plan.critical.push(`All active campaigns of this account together would have ${total.toFixed(2)} ${rows[0]["customer.currency_code"] ?? ""} per day, ` +
+    const currency = added?.currency ?? rows[0]["customer.currency_code"] ?? "";
+    plan.critical.push(`${added ? "Once the new campaign is enabled, all" : "All"} active campaigns of this account together would have ${total.toFixed(2)} ${currency} per day, ` +
       `above this account's max_total_daily_budget of ${limit.toFixed(2)}.`);
   }
 }
@@ -330,7 +331,7 @@ const TEXT_LIMITS = { headlines: [3, 15, 30], descriptions: [2, 4, 90] } as cons
 export async function planUpdateRsa(ads: GoogleAds, cid: string, login: string | null, adId: string, finalUrl: string | null, headlines: string[] | null, descriptions: string[] | null): Promise<Plan> {
   if (!isNumber(adId)) throw new Refused("ad_id must be a number.");
   if (finalUrl === null && !headlines && !descriptions) throw new Refused("Give at least one of final_url, headlines, descriptions.");
-  if (finalUrl !== null && !/^https?:\/\/\S+$/.test(finalUrl.trim())) throw new Refused("final_url must start with https:// (or http://).");
+  if (finalUrl !== null) checkFinalUrl(finalUrl);
   if (headlines) checkTexts("headlines", headlines);
   if (descriptions) checkTexts("descriptions", descriptions);
 
@@ -379,10 +380,16 @@ export async function planUpdateRsa(ads: GoogleAds, cid: string, login: string |
   return plan;
 }
 
-function checkTexts(name: keyof typeof TEXT_LIMITS, texts: string[]): void {
+export function checkFinalUrl(given: string): string {
+  const url = given.trim();
+  if (!/^https?:\/\/\S+$/.test(url)) throw new Refused("final_url must start with https:// (or http://).");
+  return url;
+}
+
+export function checkTexts(name: keyof typeof TEXT_LIMITS, texts: string[], note = ` The list replaces all current ${name}.`): void {
   const [low, high, characters] = TEXT_LIMITS[name];
   if (texts.length < low || texts.length > high) {
-    throw new Refused(`${name}: give between ${low} and ${high} texts (got ${texts.length}). The list replaces all current ${name}.`);
+    throw new Refused(`${name}: give between ${low} and ${high} texts (got ${texts.length}).${note}`);
   }
   for (const text of texts) {
     // Texts with {KeyWord:...} or other insertions are checked by Google itself.

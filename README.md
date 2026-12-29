@@ -35,6 +35,7 @@ Small and local: the server runs on your own machine with your own Google Cloud 
 |---|---|
 | `unlock_account`, `lock_account` | Allow changes in exactly one account, or stop them again |
 | `set_account_limits` | Own budget, bid and target limits for one account, e.g. a daily total for all its campaigns |
+| `create_search_campaign` | Server only so far: a complete Search campaign with budget, bid strategy, locations, languages, negative keywords, ad groups, keywords and ads. Always starts paused; the account's limits count at once |
 | `set_status` | Pause or enable keywords, ads, ad groups, campaigns and Performance Max asset groups |
 | `add_keywords` | Add keywords (exact, phrase, broad) to an ad group |
 | `add_negative_keywords` | Negative keywords on a campaign (incl. Performance Max), ad group, negative keyword list or the account-level list |
@@ -66,7 +67,7 @@ Details on conversion actions, including what the API allows per type: [docs/con
 2. **Every account is unlocked on its own.** At first Claude can only read. Before the first change in an account it asks you, naming the account, and remembers your yes (`unlock_account`; `lock_account` takes it back). A manager account cannot be unlocked and never opens its clients. In an unlocked account, Google decides: every dry run is checked by Google with your login, so a read-only login stays read only. Want to rule an account out for good? Set it to `read_only` in the profile; the chat cannot lift that.
 3. **One profile per login.** Chosen at startup. Every response names profile and customer ID, every change also the account name.
 4. **No deleting of campaigns, ad groups, ads or keywords,** only pause and enable. Removing works for things you can add back (negative keywords, locations, languages, search themes, list links, replaced text assets). The one final removal: conversion actions, after a second confirmation. No billing, users or account settings.
-5. **A second confirmation for risky changes.** Budgets above `max_daily_budget` (per campaign) or `max_total_daily_budget` (all active campaigns of the account), or more than `max_budget_change_percent` per step (default 50%), bids and targets beyond the limits, every bid strategy switch and every change to conversion actions: the dry run returns `critical_warnings`, and nothing runs without `confirm_critical=true` on top of the normal confirmation. Every account can have its own limits (`set_account_limits`). Shared budgets are never changed.
+5. **A second confirmation for risky changes.** Budgets above `max_daily_budget` (per campaign) or `max_total_daily_budget` (all active campaigns of the account), or more than `max_budget_change_percent` per step (default 50%), bids and targets beyond the limits, every bid strategy switch and every change to conversion actions: the dry run returns `critical_warnings`, and nothing runs without `confirm_critical=true` on top of the normal confirmation. New campaigns count against the limits as if they were already running. Every account can have its own limits (`set_account_limits`). Shared budgets are never changed.
 6. **Change log.** Every executed change goes to `logs/changes.jsonl` with a unique `change_id`, time, profile, account, tool, object type and ID, name, old and new value.
 7. **Partial failures are reported.** Where several items go in one call (e.g. negative keywords), good ones go through and each failing one is named with Google's error code and a short explanation.
 8. **Undo.** `revert_change` puts the old value back after a dry run, and refuses if someone changed the value since.
@@ -165,7 +166,7 @@ The website is https://leingruber.com/ads-pilot/. The old address https://tbx.gi
 ## Roadmap
 
 1. **Optimize** (this version)
-2. **Build:** create complete Search campaigns, started paused, budget capped per profile
+2. **Build:** create complete Search campaigns, started paused, within the account's limits (on the server: done, `create_search_campaign`)
 3. **Extend:** create Performance Max and other campaign types, image and video assets, keyword research
 4. **Accompany:** recurring checks and reports; Claude proposes, a human approves
 
