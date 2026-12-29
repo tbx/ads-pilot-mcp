@@ -61,7 +61,7 @@ Für Agenturen kommt ein Risiko dazu, das kaum ein Werkzeug gezielt abfängt: **
 
 | Version | Rolle von Claude | Inhalt |
 |---|---|---|
-| 2: Aufbauen | Kampagnenmanager | Suchkampagnen komplett anlegen. Neue Kampagnen starten pausiert, Budgets nur beim Anlegen und nur bis zu einer Obergrenze pro Profil. |
+| 2: Aufbauen | Kampagnenmanager | Suchkampagnen komplett anlegen (auf dem Server verfügbar). Neue Kampagnen starten pausiert und zählen sofort für die Limits des Kontos; darüber hinaus geht es nur mit einer zweiten Bestätigung. |
 | 3: Erweitern | Spezialist | Performance Max und weitere Kampagnentypen anlegen, Bild- und Video-Assets, Keyword-Recherche |
 | 4: Begleiten | Account Manager | Wiederkehrende Kontrollen und Berichte. Claude schlägt vor, der Mensch gibt frei. |
 

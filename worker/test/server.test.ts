@@ -217,7 +217,7 @@ test("the protocol: start, list, unknown methods", async () => {
   assert.equal(start.result.protocolVersion, "2025-06-18");
   assert.match(start.result.instructions, /confirm_token/);
   const { result }: any = await (await rpc(access, "tools/list")).json();
-  assert.equal(result.tools.length, 36);
+  assert.equal(result.tools.length, 37);
   const budget = result.tools.find((t: any) => t.name === "set_campaign_budget");
   assert.deepEqual(budget.inputSchema.required, ["campaign_id", "daily_amount"]);
   assert.doesNotMatch(JSON.stringify(result.tools), /"optional"|\\n {2}/);
@@ -271,7 +271,7 @@ test("the protocol of 2026-07-28, next to the older ones", async () => {
   const { result }: any = await (await modern(access, "server/discover")).json();
   assert.deepEqual([result.resultType, result.supportedVersions[0], result.supportedVersions.includes("2025-11-25")], ["complete", "2026-07-28", true]);
   const list: any = await (await modern(access, "tools/list")).json();
-  assert.deepEqual([list.result.tools.length, list.result.resultType, list.result.cacheScope], [36, "complete", "private"]);
+  assert.deepEqual([list.result.tools.length, list.result.resultType, list.result.cacheScope], [37, "complete", "private"]);
   const refused = async (answer: Response) => [answer.status, ((await answer.json()) as any).error.code];
   assert.deepEqual(await refused(await modern(access, "ping")), [404, -32601]);
   assert.deepEqual(await refused(await modern(access, "tools/list", {}, { headers: { "mcp-method": "tools/call" } })), [400, -32020]);
@@ -322,6 +322,16 @@ test("where the app can ask, only a click makes the change", async () => {
   assert.match((await bigReply({})).message, /did not tick/);
   assert.equal(google.budget, 50_000_000);
   assert.equal((await bigReply({ accept_warnings: true })).mode, "executed");
+
+  // A whole new campaign: the question is readable, the answer has the ID Google gave out.
+  const campaign = { name: "Tea", daily_budget: 20, contains_eu_political_ads: false, strategy: "TARGET_SPEND", locations: ["Portugal"], ad_groups: [{ name: "Green tea",
+    keywords: [{ text: "green tea" }], final_url: "https://example.com", headlines: ["Green Tea", "Fresh Leaves", "Order Online"], descriptions: ["Good tea.", "Delivered to you."] }] };
+  const create = { ...campaign, confirm: true, confirm_token: read(await send("create_search_campaign", campaign)).confirm_token };
+  const wanted = await send("create_search_campaign", create);
+  assert.match(wanted.inputRequests.approval.params.message, /new Search campaign 'Tea': status: PAUSED; daily budget: 20\.00 EUR; .*headlines: Green Tea \| Fresh Leaves/);
+  const created = read(await send("create_search_campaign", create, { inputResponses: answer("accept"), requestState: wanted.requestState }));
+  assert.deepEqual([created.mode, created.changes[0].id], ["executed", "901"]);
+  assert.equal(google.asked.at(-1)!.body.mutateOperations[1].campaignOperation.create.status, "PAUSED");
 
   // An app that cannot ask: a yes in the chat, as before.
   const back = read(await send("set_campaign_budget", change, {}, {}));
