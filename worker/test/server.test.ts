@@ -216,7 +216,7 @@ test("the protocol: start, list, unknown methods", async () => {
   assert.equal(start.result.protocolVersion, "2025-06-18");
   assert.match(start.result.instructions, /confirm_token/);
   const { result }: any = await (await rpc(access, "tools/list")).json();
-  assert.equal(result.tools.length, 35);
+  assert.equal(result.tools.length, 36);
   const budget = result.tools.find((t: any) => t.name === "set_campaign_budget");
   assert.deepEqual(budget.inputSchema.required, ["campaign_id", "daily_amount"]);
   assert.doesNotMatch(JSON.stringify(result.tools), /"optional"|\\n {2}/);
@@ -248,10 +248,16 @@ test("unlock, change a budget and undo it, all in the database", async () => {
   await tool(access, "revert_change", { change_id: changes[0].change_id, confirm: true, confirm_token: undo.confirm_token });
   assert.equal(google.budget, 40_000_000);
 
+  const own = { customer_id: "123-456-7890", max_total_daily_budget: 45 };
+  const limits = await tool(access, "set_account_limits", own);
+  await tool(access, "set_account_limits", { ...own, confirm: true, confirm_token: limits.confirm_token });
+  assert.deepEqual((await tool(access, "show_profile")).account_limits, { "123-456-7890": { max_total_daily_budget: 45 } });
+  assert.match((await tool(access, "set_campaign_budget", change)).critical_warnings[0], /50\.00 EUR per day, above this account's max_total_daily_budget of 45\.00/);
+
   google.person = { sub: "u2", email: "colleague@example.com", email_verified: true };
   const colleague = await signIn();
   assert.match(await tool(colleague.access, "set_campaign_budget", change), /is locked/, "unlocking counts for one person");
-  assert.equal((await tool(colleague.access, "recent_changes")).changes.length, changes.length + 1, "the log is shared");
+  assert.equal((await tool(colleague.access, "recent_changes")).changes.length, changes.length + 2, "the log is shared");
 });
 
 test("queries: values as in GAQL, and help with unknown fields", async () => {

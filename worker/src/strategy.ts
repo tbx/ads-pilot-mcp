@@ -132,14 +132,14 @@ export function checkValues(strategy: string, values: Values, profile: Profile):
 export function limitWarnings({ targetCpa, cpcCeiling }: Values, profile: Profile, needsCeiling: boolean): string[] {
   const critical = [];
   if (targetCpa !== null && profile.max_target_cpa !== null && targetCpa > profile.max_target_cpa) {
-    critical.push(`${targetCpa.toFixed(2)} is above this profile's max_target_cpa of ${profile.max_target_cpa.toFixed(2)}.`);
+    critical.push(`${targetCpa.toFixed(2)} is above this account's max_target_cpa of ${profile.max_target_cpa.toFixed(2)}.`);
   }
   if (profile.max_cpc === null) return critical;
   if (needsCeiling && cpcCeiling === null) {
-    critical.push(`No cpc_bid_ceiling, although this profile sets max_cpc (${profile.max_cpc.toFixed(2)}): Google may pay any price per click within the budget.`);
+    critical.push(`No cpc_bid_ceiling, although this account has a max_cpc (${profile.max_cpc.toFixed(2)}): Google may pay any price per click within the budget.`);
   }
   if (cpcCeiling !== null && cpcCeiling > profile.max_cpc) {
-    critical.push(`cpc_bid_ceiling ${cpcCeiling.toFixed(2)} is above this profile's max_cpc of ${profile.max_cpc.toFixed(2)}.`);
+    critical.push(`cpc_bid_ceiling ${cpcCeiling.toFixed(2)} is above this account's max_cpc of ${profile.max_cpc.toFixed(2)}.`);
   }
   return critical;
 }
