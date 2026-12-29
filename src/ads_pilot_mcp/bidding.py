@@ -81,10 +81,10 @@ def plan_bidding_target(ads: Ads, cid: str, login: str | None, campaign_id: str,
         return plan
     change = (new - old) / old * 100
     if target_cpa is not None and max_target_cpa is not None and new > max_target_cpa:
-        plan.critical.append(f"{new:.2f} is above this profile's max_target_cpa of {max_target_cpa:.2f}.")
+        plan.critical.append(f"{new:.2f} is above this account's max_target_cpa of {max_target_cpa:.2f}.")
     if abs(change) > max_change_percent:
         plan.critical.append(f"From {old_text} to {new_text} is a change of {change:+.0f}%, more than the "
-                             f"{max_change_percent:.0f}% per step in this profile (max_target_change_percent).")
+                             f"{max_change_percent:.0f}% per step in this account (max_target_change_percent).")
     client = ads.client(login)
     op = client.get_type("CampaignOperation")
     op.update.resource_name = row["campaign.resource_name"]
@@ -135,7 +135,7 @@ def plan_keyword_bid(ads: Ads, cid: str, login: str | None, object_type: str, id
                                   if object_type == "keyword" else ("AdGroupService", "mutate_ad_groups", "AdGroupOperation"))
     plan = Plan(service, method, partial_failure=True)
     if max_cpc_limit is not None and new > max_cpc_limit:
-        plan.critical.append(f"{new:.2f} is above this profile's max_cpc of {max_cpc_limit:.2f}.")
+        plan.critical.append(f"{new:.2f} is above this account's max_cpc of {max_cpc_limit:.2f}.")
     for rn in names:
         r = found[rn]
         currency = r.get("customer.currency_code") or ""

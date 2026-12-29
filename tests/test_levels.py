@@ -179,7 +179,7 @@ def test_maximize_clicks_without_ceiling(account, tmp_path):
     out = call(server, "set_bidding_strategy", campaign_id="555", strategy="TARGET_SPEND")
     assert any("No cpc_bid_ceiling" in w for w in out["critical_warnings"])
     out = call(server, "set_bidding_strategy", campaign_id="555", strategy="TARGET_SPEND", cpc_bid_ceiling=3.0)
-    assert any("above this profile's max_cpc" in w for w in out["critical_warnings"])
+    assert any("above this account's max_cpc" in w for w in out["critical_warnings"])
 
 
 @pytest.mark.parametrize("setup,args,message", [

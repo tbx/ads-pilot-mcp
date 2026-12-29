@@ -380,7 +380,7 @@ async function update(ads: GoogleAds, cid: string, login: string | null, change:
       const step = ((after - before) / before) * 100;
       if (Math.abs(step) > profile.max_target_change_percent) {
         plan.critical.push(`From ${short(before)} to ${short(after)} is a change of ${signed(step)}%, more than the ` +
-          `${profile.max_target_change_percent.toFixed(0)}% per step in this profile (max_target_change_percent).`);
+          `${profile.max_target_change_percent.toFixed(0)}% per step in this account (max_target_change_percent).`);
       }
     }
   }

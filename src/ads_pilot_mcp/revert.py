@@ -24,6 +24,7 @@ NOT_REVERTIBLE = {
     "add_keywords": "Keywords cannot be deleted with ads-pilot. Pause the keyword instead (set_status).",
     "unlock_account": "Use lock_account to lock the account again.",
     "lock_account": "Use unlock_account to unlock the account again.",
+    "set_account_limits": "Use set_account_limits to set the old value again.",
 }
 
 
@@ -75,7 +76,8 @@ def plan_revert(ads: Ads, cid: str, login: str | None, entry: dict, profile: Pro
     if tool == "set_status":
         ids = [oid or _last_id(resource)]
         return _expect_current(writes.plan_set_status(ads, cid, login, otype or "keyword", ids, old,
-                                                      profile.allow_campaign_status_change), entry)
+                                                      profile.allow_campaign_status_change,
+                                                      profile.max_total_daily_budget), entry)
 
     if tool == "set_campaign_budget":
         rows, _ = ads.search(cid, "SELECT campaign_budget.amount_micros, customer.currency_code FROM campaign_budget "
@@ -94,6 +96,8 @@ def plan_revert(ads: Ads, cid: str, login: str | None, entry: dict, profile: Pro
         plan.changes.append(writes.Change(obj, field, current, old, resource, object_type="campaign_budget",
                                           object_id=oid, name=entry.get("name") or ""))
         plan.warnings.append("Revert restores the old budget without the step limit, but it stays a dry run first.")
+        if op.update.amount_micros > (rows[0]["campaign_budget.amount_micros"] or 0):
+            writes.check_total_budget(ads, cid, login, plan, profile.max_total_daily_budget, budgets={resource: _number(old)})
         return _expect_current(plan, entry)
 
     if tool in ("add_negative_keywords", "remove_negative_keywords"):

@@ -6,7 +6,7 @@ The local version runs on your Mac. As a server, ads-pilot has an HTTPS address 
 |---|---|---|
 | Google sign-in | once in the Terminal, stored in the profile | in Claude when you connect, per person |
 | Who may use it | whoever uses the Mac | the email addresses you list |
-| Unlocked accounts, change log | files on the Mac | encrypted database, change log with the person's email address |
+| Unlocked accounts and their limits, change log | files on the Mac | encrypted database, change log with the person's email address |
 | What is possible in an account | what your Google login may do, after unlocking it | the same |
 
 The server is its own program in TypeScript ([worker/](../worker)), the local version is in Python. Both do the same: every tool call of the Python tests is replayed against the server's code.
@@ -55,7 +55,7 @@ In your copy of this repository: **Settings** > **Environments** > **New environ
 | Secret | `GOOGLE_CLIENT_ID` | from step 2 |
 | Secret | `GOOGLE_CLIENT_SECRET` | from step 2 |
 | Secret | `ALLOWED_USERS` | who may sign in, e.g. `me@example.com, colleague@example.com` |
-| Secret (optional) | `SETTINGS` | options as in [profiles/example.yaml](../profiles/example.yaml) without `auth`, e.g. `max_daily_budget: 100` |
+| Secret (optional) | `SETTINGS` | options as in [profiles/example.yaml](../profiles/example.yaml) without `auth`, e.g. `max_daily_budget: 100`. Limits that differ per account are set in the chat instead (`set_account_limits`) |
 | Secret (optional) | `ADMIN_TOKEN` | turns on [customers](#customers-on-your-server) |
 | Variable (optional) | `PUBLIC_DOMAIN` | own subdomain, e.g. `ads.example.com` |
 
@@ -87,7 +87,7 @@ Update: `git pull && docker compose up -d --build`. Back up the volume `data` an
 ## Security
 
 - **Only listed people get in.** The email address must be confirmed by Google and be on the list. This is checked on every request, so removing someone works as soon as the workflow has run (VPS: after a restart).
-- **Everyone acts as themselves.** Each call to Google Ads uses the token of the person who is signed in. Unlocked accounts and confirmation codes also count per person.
+- **Everyone acts as themselves.** Each call to Google Ads uses the token of the person who is signed in. Unlocked accounts, their limits and confirmation codes also count per person.
 - **The change log is shared.** `recent_changes` shows all changes made through this server to everyone on the list. So put only people of one team on the list, not people from different companies. Those get [their own server](#customers-on-your-server).
 - **Encrypted storage.** Google tokens, unlocked accounts and change log are encrypted before they are stored. On Cloudflare the key is created at the first deployment and stored as a secret nobody can read again, and the database stays in the EU.
 - **Sign-ins only go to Claude:** claude.ai, claude.com and Claude Code on your own computer.
