@@ -57,11 +57,11 @@ export async function planBiddingTarget(ads: GoogleAds, cid: string, login: stri
   if (old === value) return plan;
   const change = ((value - old) / old) * 100;
   if (isCpa && maxTargetCpa !== null && value > maxTargetCpa) {
-    plan.critical.push(`${value.toFixed(2)} is above this profile's max_target_cpa of ${maxTargetCpa.toFixed(2)}.`);
+    plan.critical.push(`${value.toFixed(2)} is above this account's max_target_cpa of ${maxTargetCpa.toFixed(2)}.`);
   }
   if (Math.abs(change) > maxChange) {
     plan.critical.push(`From ${text(old)} to ${text(value)} is a change of ${signed(change)}%, more than the ${maxChange.toFixed(0)}% per step ` +
-      "in this profile (max_target_change_percent).");
+      "in this account (max_target_change_percent).");
   }
   const resource = row["campaign.resource_name"];
   const target = isCpa ? { targetCpaMicros: micros(value) } : { targetRoas: value / 100 };
@@ -90,7 +90,7 @@ export async function planKeywordBid(ads: GoogleAds, cid: string, login: string 
   const found = findAll(rows, `${table}.resource_name`, names, cid);
 
   const plan = new Plan(service, { partialFailure: true });
-  if (limit !== null && value > limit) plan.critical.push(`${value.toFixed(2)} is above this profile's max_cpc of ${limit.toFixed(2)}.`);
+  if (limit !== null && value > limit) plan.critical.push(`${value.toFixed(2)} is above this account's max_cpc of ${limit.toFixed(2)}.`);
   for (const resource of names) {
     const r = found.get(resource)!;
     const currency = r["customer.currency_code"] ?? "";

@@ -1,14 +1,15 @@
 // Copyright (C) 2026 Tobias Leingruber
 // SPDX-License-Identifier: AGPL-3.0-only
-// Which accounts Claude may change: unlocked one by one, remembered per signed-in person.
+// Which accounts Claude may change, and up to which limits: decided one by one, remembered per signed-in person.
 //
 // - Every account starts locked: readable, not changeable. The user unlocks each account once, in the chat
 //   (unlock_account). A manager account (MCC) cannot be unlocked and never opens its clients.
 // - In an unlocked account, Google decides: every dry run is validated with the user's own sign-in, and Google
 //   rejects what it may not do. ads-pilot does not guess the role, the API has no call for "my role here".
 // - The settings can still hold an account back (accounts: read_only or standard). The chat cannot lift that.
+// - Every account can have its own money limits (set_account_limits). They replace the general ones for this account.
 
-import { formatId, normalizeId, type Profile } from "./config.ts";
+import { formatId, type Limits, normalizeId, type Profile } from "./config.ts";
 import { unique } from "./format.ts";
 
 export const ACCESS = {
@@ -19,7 +20,7 @@ export const ACCESS = {
 };
 export type AccessLevel = keyof typeof ACCESS;
 
-export interface Grant { unlocked: boolean; name: string; time: string }
+export interface Grant { unlocked: boolean; name: string; time: string; limits?: Limits }
 /** Where the user's decisions are stored */
 export interface Grants {
   read(): Promise<Record<string, Grant>>;
@@ -59,8 +60,22 @@ export class Access {
     return Object.fromEntries(ids.sort().map((id) => [formatId(id), of(id)]));
   }
 
-  async decide(customerId: string, unlocked: boolean, name = ""): Promise<void> {
-    await this.grants.set(normalizeId(customerId), { unlocked, name, time: new Date().toISOString() });
+  /** The limits set for single accounts in the chat */
+  async ownLimits(): Promise<Record<string, Limits>> {
+    const stored = Object.entries(await this.grants.read()).filter(([, grant]) => Object.keys(grant.limits ?? {}).length);
+    return Object.fromEntries(stored.sort(([a], [b]) => (a < b ? -1 : 1)).map(([id, grant]) => [formatId(id), grant.limits!]));
+  }
+
+  /** The settings as they apply to one account: its own limits instead of the general ones */
+  async limitsFor(customerId: string): Promise<Profile> {
+    return { ...this.profile, ...(await this.grants.read())[normalizeId(customerId)]?.limits };
+  }
+
+  /** limits: replaces the account's own ones. Without it, they stay as they are. */
+  async decide(customerId: string, unlocked: boolean, name = "", limits?: Limits): Promise<void> {
+    const id = normalizeId(customerId);
+    const own = limits ?? (await this.grants.read())[id]?.limits ?? {};
+    await this.grants.set(id, { unlocked, name, time: new Date().toISOString(), ...(Object.keys(own).length ? { limits: own } : {}) });
   }
 }
 

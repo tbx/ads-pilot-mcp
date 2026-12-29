@@ -37,7 +37,7 @@ const STATUS_TARGETS: Record<string, Target> = {
   },
 };
 
-export async function planSetStatus(ads: GoogleAds, cid: string, login: string | null, type: string, given: string[], status: string, campaignsAllowed = true): Promise<Plan> {
+export async function planSetStatus(ads: GoogleAds, cid: string, login: string | null, type: string, given: string[], status: string, campaignsAllowed = true, maxTotal: number | null = null): Promise<Plan> {
   const target = STATUS_TARGETS[type];
   if (!target) throw new Refused(`object_type must be one of: ${Object.keys(STATUS_TARGETS).join(", ")}.`);
   if (type === "campaign" && !campaignsAllowed) {
@@ -83,6 +83,9 @@ export async function planSetStatus(ads: GoogleAds, cid: string, login: string |
         ? `Pausing ${label} stops its ads; the campaign keeps running with ${others.length} other active asset group(s).`
         : `${label} is the campaign's last active asset group: pausing it stops the whole campaign from serving.`);
     }
+  }
+  if (type === "campaign" && status === "ENABLED" && plan.changes.length) {
+    await checkTotalBudget(ads, cid, login, plan, maxTotal, { enable: plan.changes.map((change) => change.object_id!) });
   }
   return plan;
 }
@@ -262,8 +265,8 @@ export async function planScheduleBid(ads: GoogleAds, cid: string, login: string
 
 // ---- campaign budget ------------------------------------------------------------------
 
-/** Beyond the limits of the profile, the change needs an extra confirmation. */
-export async function planCampaignBudget(ads: GoogleAds, cid: string, login: string | null, campaignId: string, amount: number, maxBudget: number | null, maxChange: number): Promise<Plan> {
+/** Beyond the limits of the account, the change needs an extra confirmation. */
+export async function planCampaignBudget(ads: GoogleAds, cid: string, login: string | null, campaignId: string, amount: number, maxBudget: number | null, maxChange: number, maxTotal: number | null = null): Promise<Plan> {
   if (!isNumber(campaignId)) throw new Refused("campaign_id must be a number.");
   const value = round(amount);
   if (!(value > 0)) throw new Refused("daily_amount must be greater than 0. To stop spending, pause the campaign instead.");
@@ -280,19 +283,44 @@ export async function planCampaignBudget(ads: GoogleAds, cid: string, login: str
   const plan = new Plan("campaignBudgets");
   if (old === value) return plan;
   if (maxBudget !== null && value > maxBudget) {
-    plan.critical.push(`${value.toFixed(2)} ${currency} per day is above this profile's max_daily_budget of ${maxBudget.toFixed(2)}.`);
+    plan.critical.push(`${value.toFixed(2)} ${currency} per day is above this account's max_daily_budget of ${maxBudget.toFixed(2)}.`);
   }
   const change = old > 0 ? ((value - old) / old) * 100 : 0;
   if (Math.abs(change) > maxChange) {
     plan.critical.push(`From ${old.toFixed(2)} to ${value.toFixed(2)} ${currency} is a change of ${signed(change)}%, more than the ` +
-      `${maxChange.toFixed(0)}% per step in this profile (max_budget_change_percent).`);
+      `${maxChange.toFixed(0)}% per step in this account (max_budget_change_percent).`);
   }
   const resource = row["campaign_budget.resource_name"];
   plan.add({ update: { resourceName: resource, amountMicros: micros(value) }, updateMask: "amountMicros" },
     { object: `daily budget of campaign '${row["campaign.name"]}'`, field: "daily_budget", old: `${old.toFixed(2)} ${currency}`.trim(),
       new: `${value.toFixed(2)} ${currency}`.trim(), resource, object_type: "campaign_budget", object_id: String(campaignId), name: row["campaign.name"] });
-  if (value > old) plan.warnings.push("A higher budget means Google may spend more from today on.");
+  if (value > old) {
+    plan.warnings.push("A higher budget means Google may spend more from today on.");
+    await checkTotalBudget(ads, cid, login, plan, maxTotal, { budgets: { [resource]: value } });
+  }
   return plan;
+}
+
+/** Critical warning if the daily budgets of all active campaigns together would be above the account's limit.
+ *  enable: campaigns the plan turns on. budgets: budget resource -> new daily amount. */
+export async function checkTotalBudget(ads: GoogleAds, cid: string, login: string | null, plan: Plan, limit: number | null,
+  { enable = [], budgets = {} }: { enable?: string[]; budgets?: Record<string, number> }): Promise<void> {
+  if (limit === null) return;
+  const [rows] = await ads.search(cid, "SELECT campaign.id, campaign.status, campaign_budget.resource_name, campaign_budget.amount_micros, " +
+    "customer.currency_code FROM campaign WHERE campaign.status != 'REMOVED' AND campaign.serving_status != 'ENDED'", login, 10000);
+  // By budget, not by campaign: a shared budget counts once.
+  const amounts = new Map<string, number>(rows.filter((row) => row["campaign.status"] === "ENABLED" || enable.includes(String(row["campaign.id"])))
+    .map((row) => [row["campaign_budget.resource_name"], (row["campaign_budget.amount_micros"] ?? 0) / 1_000_000]));
+  const uncounted = [...amounts.values()].filter((amount) => !amount).length;
+  if (uncounted) {
+    plan.warnings.push(`${uncounted} active budget(s) have no daily amount (e.g. a total budget for a period) and are not part of the check ` +
+      "against max_total_daily_budget.");
+  }
+  const total = round([...amounts].reduce((sum, [resource, amount]) => sum + (budgets[resource] ?? amount), 0));
+  if (total > limit) {
+    plan.critical.push(`All active campaigns of this account together would have ${total.toFixed(2)} ${rows[0]["customer.currency_code"] ?? ""} per day, ` +
+      `above this account's max_total_daily_budget of ${limit.toFixed(2)}.`);
+  }
 }
 
 // ---- responsive search ad: final URL, headlines, descriptions ----------------------------

@@ -13,7 +13,7 @@ Every write follows the same two calls:
 
 Guardrails: writes only in accounts the user has unlocked one by one (access.py); there, Google decides
 what the login may do. No deletes of campaigns, ad groups, ads or keywords, no billing, users or
-account settings. Risky changes (above the profile's money limits, bid strategies, conversion actions)
+account settings. Risky changes (above the account's money limits, bid strategies, conversion actions)
 are not blocked but carry critical warnings, which need confirm_critical=true on top of confirm=true.
 """
 
@@ -35,7 +35,7 @@ from google.protobuf.field_mask_pb2 import FieldMask
 
 from .access import Access
 from .ads import Ads, MutateResult
-from .config import Profile, format_customer_id
+from .config import ACCOUNT_LIMITS, Profile, format_customer_id
 
 MAX_ITEMS = 50
 TOKEN_TTL_SECONDS = 15 * 60  # confirm tokens of tools that use expiry are valid this long
@@ -272,7 +272,69 @@ class Writer:
         self._log(tool, customer_id, plan.changes, {"account_name": name or None})
         return {**where, "mode": "executed", "access": self.access.access_for(customer_id),
                 "message": f"'{name}' ({account}) is unlocked. It stays unlocked until lock_account. Every change still "
-                           "starts as a dry run."}
+                           "starts as a dry run.",
+                "limits": self._limits(customer_id),
+                "next_step": "Tell the user which limits apply in this account and ask whether it should get its own "
+                             "(set_account_limits)."}
+
+    def _limits(self, customer_id: str) -> dict[str, float | None]:
+        profile = self.access.limits_for(customer_id)
+        return {limit: getattr(profile, limit) for limit in ACCOUNT_LIMITS}
+
+    def set_limits(self, customer_id: str, login_customer_id: str | None, values: dict[str, float | None],
+                   remove: list[str], confirm: bool, confirm_token: str | None, confirm_critical: bool) -> dict[str, Any]:
+        """Give one unlocked account its own limits, in the same two steps as every write. Changes nothing in Google Ads."""
+        tool, account = "set_account_limits", format_customer_id(customer_id)
+        self._check_access(customer_id, tool)
+        values = {limit: value for limit, value in values.items() if value is not None}
+        for limit, value in values.items():
+            if not 0 < value < float("inf"):
+                raise WriteRefused(f"{limit} must be greater than 0. To take a limit off this account, name it in remove.")
+        unknown = [limit for limit in remove if limit not in ACCOUNT_LIMITS]
+        if unknown:
+            raise WriteRefused(f"Unknown limit(s) in remove: {', '.join(unknown)}. Possible: {', '.join(ACCOUNT_LIMITS)}.")
+        if not values and not remove:
+            raise WriteRefused(f"Give at least one limit: {', '.join(ACCOUNT_LIMITS)}.")
+        both = [limit for limit in remove if limit in values]
+        if both:
+            raise WriteRefused(f"{', '.join(both)}: either set it or remove it.")
+
+        name = self.ads.account_info(customer_id, login_customer_id).get("name") or ""
+        where = {"profile": self.profile.name, "customer_id": account, "account_name": name}
+        own, current = self.access.own_limits().get(account, {}), self._limits(customer_id)
+        new_own = {limit: value for limit, value in {**own, **values}.items() if limit not in remove}
+        plan = Plan("", "")
+        for limit in ACCOUNT_LIMITS:
+            if own.get(limit) == new_own.get(limit):
+                continue
+            old, new = current[limit], new_own.get(limit, getattr(self.profile, limit))
+            plan.changes.append(Change(f"limit of account '{name}' ({account})", limit, old, new, f"customers/{customer_id}",
+                                       object_type="account_limit", object_id=customer_id, name=name))
+            if old is not None and (new is None or new > old):
+                plan.critical.append(f"This loosens a safety limit: {limit} goes from {old:.12g} to "
+                                     f"{'no limit' if new is None else f'{new:.12g}'}.")
+        if not plan.changes:
+            return {**where, "mode": "no_change", "message": "This account already has these limits.", "limits": current}
+        changes = [_public(c) for c in plan.changes]
+        critical = {"critical_warnings": plan.critical} if plan.critical else {}
+        if not confirm:
+            return {
+                **where, "mode": "dry_run", "message": "Nothing was changed yet. These limits would apply to this account only.",
+                "changes": changes, **critical,
+                "confirm_token": self._token(tool, customer_id, plan, int(time.time())),
+                "next_step": "Show the user the limits and the account name. Only after a clear yes, call set_account_limits "
+                             "again with the same arguments plus confirm=true and this confirm_token"
+                             + (", and confirm_critical=true if the user accepts the critical_warnings." if plan.critical else "."),
+                "confirm_token_valid_minutes": TOKEN_TTL_SECONDS // 60,
+            }
+        self._check_token(tool, customer_id, plan, confirm_token, TOKEN_TTL_SECONDS)
+        if plan.critical and not confirm_critical:
+            raise WriteRefused("Nothing was changed. " + " ".join(plan.critical) + " Ask the user, then repeat with "
+                               "confirm_critical=true.")
+        self.access.set_limits(customer_id, name, new_own)
+        self._log(tool, customer_id, plan.changes, {"account_name": name or None})
+        return {**where, "mode": "executed", "message": "These limits apply to this account from now on.", "changes": changes,
+                "limits": self._limits(customer_id)}
 
     def lock(self, customer_id: str) -> dict[str, Any]:
         """Lock one account again. Takes effect at once: it only makes things safer."""
@@ -427,7 +489,7 @@ STATUS_TARGETS = {
 
 
 def plan_set_status(ads: Ads, cid: str, login: str | None, object_type: str, ids: list[str], status: str,
-                    allow_campaign_status_change: bool = True) -> Plan:
+                    allow_campaign_status_change: bool = True, max_total_daily_budget: float | None = None) -> Plan:
     target = STATUS_TARGETS.get(object_type)
     if target is None:
         raise WriteRefused(f"object_type must be one of: {', '.join(STATUS_TARGETS)}.")
@@ -502,6 +564,8 @@ def plan_set_status(ads: Ads, cid: str, login: str | None, object_type: str, ids
             else:
                 plan.warnings.append(f"{_describe(object_type, row)} is the campaign's last active asset group: "
                                      "pausing it stops the whole campaign from serving.")
+    if object_type == "campaign" and status == "ENABLED" and plan.changes:
+        check_total_budget(ads, cid, login, plan, max_total_daily_budget, enable=[c.object_id for c in plan.changes])
     return plan
 
 
@@ -770,8 +834,9 @@ def plan_campaign_budget(
     daily_amount: float,
     max_daily_budget: float | None,
     max_change_percent: float,
+    max_total_daily_budget: float | None = None,
 ) -> Plan:
-    """Change the daily budget of one campaign. Beyond the profile's limits it needs an extra confirmation."""
+    """Change the daily budget of one campaign. Beyond the account's limits it needs an extra confirmation."""
     if not re.fullmatch(r"\d+", str(campaign_id)):
         raise WriteRefused("campaign_id must be a number.")
     new = round(float(daily_amount), 2)
@@ -801,14 +866,14 @@ def plan_campaign_budget(
     if old == new:
         return plan
     if max_daily_budget is not None and new > max_daily_budget:
-        plan.critical.append(f"{new:.2f} {currency} per day is above this profile's max_daily_budget of "
+        plan.critical.append(f"{new:.2f} {currency} per day is above this account's max_daily_budget of "
                              f"{max_daily_budget:.2f}.")
     if old > 0:
         change = (new - old) / old * 100
         if abs(change) > max_change_percent:
             plan.critical.append(
                 f"From {old:.2f} to {new:.2f} {currency} is a change of {change:+.0f}%, more than the "
-                f"{max_change_percent:.0f}% per step in this profile (max_budget_change_percent)."
+                f"{max_change_percent:.0f}% per step in this account (max_budget_change_percent)."
             )
 
     client = ads.client(login)
@@ -824,7 +889,33 @@ def plan_campaign_budget(
     )
     if new > old:
         plan.warnings.append("A higher budget means Google may spend more from today on.")
+        check_total_budget(ads, cid, login, plan, max_total_daily_budget, budgets={row["campaign_budget.resource_name"]: new})
     return plan
+
+
+def check_total_budget(ads: Ads, cid: str, login: str | None, plan: Plan, limit: float | None, enable: list[str] = (),
+                       budgets: dict[str, float] | None = None) -> None:
+    """Critical warning if the daily budgets of all active campaigns together would be above the account's limit.
+    enable: campaigns the plan turns on. budgets: budget resource -> new daily amount."""
+    if limit is None:
+        return
+    rows, _ = ads.search(
+        cid, "SELECT campaign.id, campaign.status, campaign_budget.resource_name, campaign_budget.amount_micros, "
+        "customer.currency_code FROM campaign WHERE campaign.status != 'REMOVED' AND campaign.serving_status != 'ENDED'",
+        login_customer_id=login, max_rows=10000)
+    # By budget, not by campaign: a shared budget counts once.
+    active = {r["campaign_budget.resource_name"]: r for r in rows
+              if r["campaign.status"] == "ENABLED" or str(r["campaign.id"]) in enable}
+    amounts = {name: (r.get("campaign_budget.amount_micros") or 0) / 1_000_000 for name, r in active.items()}
+    uncounted = sum(not amount for amount in amounts.values())
+    if uncounted:
+        plan.warnings.append(f"{uncounted} active budget(s) have no daily amount (e.g. a total budget for a period) and are not "
+                             "part of the check against max_total_daily_budget.")
+    total = round(sum({**amounts, **{name: new for name, new in (budgets or {}).items() if name in active}}.values()), 2)
+    if total > limit:
+        currency = rows[0].get("customer.currency_code") or ""
+        plan.critical.append(f"All active campaigns of this account together would have {total:.2f} {currency} per day, above "
+                             f"this account's max_total_daily_budget of {limit:.2f}.")
 
 
 # ---- 5. responsive search ad: final URL, headlines, descriptions -----------

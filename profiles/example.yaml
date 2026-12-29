@@ -16,8 +16,10 @@ default_customer_id: "123-456-7890"  # account used when none is named
 #   "345-678-9012": read_only        # reports only
 #   "234-567-8901": standard         # no bid strategies, portfolios or conversion actions
 
-# Going beyond these limits is possible, but Claude warns and asks a second time:
+# Going beyond these limits is possible, but Claude warns and asks a second time. They apply to every account
+# that has no own limits. Own limits are set in the chat, per account:
 max_daily_budget: 100                # daily budget per campaign, in account currency
+max_total_daily_budget:              # all active campaigns of an account together, empty = no limit
 max_budget_change_percent: 50        # budget change per step, in percent
 max_target_change_percent: 30        # change of target CPA or ROAS per step, in percent
 max_target_cpa:                      # target CPA, empty = only the percent limit

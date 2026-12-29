@@ -135,7 +135,7 @@ def test_tools_are_registered(profile):
         async with Client(create_server(profile, FakeAds())) as client:
             return {t.name for t in await client.list_tools()}
     assert asyncio.run(names()) == {
-        "show_profile", "list_accounts", "unlock_account", "lock_account", "run_gaql", "recent_changes",
+        "show_profile", "list_accounts", "unlock_account", "lock_account", "set_account_limits", "run_gaql", "recent_changes",
         "set_status", "add_keywords", "set_device_bid_adjustment",
         "set_ad_schedule_bid_adjustment", "update_responsive_search_ad", "set_campaign_budget",
         "add_negative_keywords", "remove_negative_keywords", "manage_negative_keyword_list",
