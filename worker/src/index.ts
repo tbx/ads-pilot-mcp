@@ -5,11 +5,13 @@
 //   /mcp            the operator's own server
 //   /c/<name>/mcp   one customer's server: own database, own keys, own Google Cloud project
 //   /admin          add, block and remove customers (only with ADMIN_TOKEN)
+//   /signup         where people ask for the operator's service (only with SIGNUP), then /account
 //   /setup/<name>   where a customer enters their Google login, with a one-time link
 
 import { DurableObject } from "cloudflare:workers";
 import { deriveSecret, randomCode, Sealer, sha256 } from "./crypto.ts";
 import { admin, type CustomerLogin, directoryOf, serverOf, setup } from "./customers.ts";
+import { isSignUpPath, signUp } from "./signup.ts";
 import { Server, type ServerSettings } from "./server.ts";
 
 /** Bindings and secrets, set by deploy.ts */
@@ -24,6 +26,8 @@ export interface Env {
   ALLOWED_USERS?: string;
   SETTINGS?: string; // JSON
   ADMIN_TOKEN?: string; // empty: no customers
+  SIGNUP?: string; // JSON: name, email and privacy page of the operator. Empty: no sign-up
+  NOTIFY_URL?: string; // told about new sign-ups, e.g. a webhook of Google Chat or Slack
   PUBLIC_URL?: string; // empty: the workers.dev address
 }
 
@@ -34,11 +38,15 @@ const LINK_DAYS = 14;
 const text = (body: string, status = 200) => new Response(body, { status });
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const url = new URL(request.url);
     const origin = env.PUBLIC_URL || url.origin;
     if (url.origin !== origin) return text(`This server moved to ${origin}\n`, 404);
     if (url.pathname === "/") return text("ads-pilot is running.\n");
+
+    if (env.SIGNUP && env.GOOGLE_CLIENT_ID && isSignUpPath(url)) {
+      return (await tooMany(request, env)) ?? signUp(request, env, origin, (work) => context.waitUntil(work));
+    }
 
     const page = url.pathname === "/admin" || url.pathname.startsWith("/admin/") ? admin : url.pathname.startsWith("/setup/") ? setup : null;
     if (page) return !env.ADMIN_TOKEN ? text("Not found\n", 404) : (await tooMany(request, env)) ?? page(request, env, origin);
@@ -163,7 +171,7 @@ export class AdsPilot extends DurableObject<Env> {
   }
 }
 
-/** The list of customer names. Everything else is with the customer's own server. */
+/** The list of customer names, everything else is with the customer's own server. And the sign-ups, already encrypted. */
 export class Directory extends DurableObject<Env> {
   async has(name: string): Promise<boolean> {
     return (await this.ctx.storage.get(`customer:${name}`)) !== undefined;
@@ -180,5 +188,21 @@ export class Directory extends DurableObject<Env> {
 
   async remove(name: string): Promise<void> {
     await this.ctx.storage.delete(`customer:${name}`);
+  }
+
+  async getSignUp(id: string): Promise<string | undefined> {
+    return this.ctx.storage.get(`signup:${id}`);
+  }
+
+  async listSignUps(): Promise<string[]> {
+    return [...(await this.ctx.storage.list<string>({ prefix: "signup:" })).values()];
+  }
+
+  async putSignUp(id: string, sealed: string): Promise<void> {
+    await this.ctx.storage.put(`signup:${id}`, sealed);
+  }
+
+  async removeSignUp(id: string): Promise<void> {
+    await this.ctx.storage.delete(`signup:${id}`);
   }
 }

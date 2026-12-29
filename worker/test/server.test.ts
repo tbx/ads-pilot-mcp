@@ -30,7 +30,8 @@ before(async () => {
     ratelimits: { SIGN_IN_LIMIT: { namespace_id: "1", simple: { limit: 1000, period: 60 } } },
     bindings: {
       PUBLIC_URL: ORIGIN, ENCRYPTION_SECRET: "e".repeat(64), ADMIN_TOKEN: "a".repeat(32), GOOGLE_CLIENT_ID: OWN_CLIENT, GOOGLE_CLIENT_SECRET: "own-secret",
-      ALLOWED_USERS: "Me@example.com, colleague@example.com", SETTINGS: JSON.stringify({ default_customer_id: "123-456-7890", max_daily_budget: 100 }),
+      ALLOWED_USERS: "Me@example.com, colleague@example.com", NOTIFY_URL: "https://chat.example.com/hook",
+      SIGNUP: JSON.stringify({ name: "Jane Doe", email: "jane@example.com", privacy: "https://example.com/privacy" }), SETTINGS: JSON.stringify({ default_customer_id: "123-456-7890", max_daily_budget: 100 }),
     },
     outboundService: (request: any) => google.answer(request) as any,
   }] }));
@@ -319,6 +320,87 @@ test("blocking works at once and keeps the data, deleting does not", async () =>
   assert.deepEqual([(await rpc(access, "ping", {}, "/c/florist")).status, await status()], [404, undefined]);
   await setUp(await newCustomer("florist"), "florist.apps.googleusercontent.com");
   assert.equal((await rpc(access, "ping", {}, "/c/florist")).status, 401, "a new customer with the same name starts empty");
+});
+
+// ---- sign-up ---------------------------------------------------------------------------------
+
+const cookiesOf = (answer: Response) => answer.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => !/^[^=]+=$/.test(c)).join("; ");
+
+async function startSignUp() {
+  const start = await call("/signup?lang=de", { method: "POST" });
+  assert.equal(start.status, 302);
+  return { page: new URL(start.headers.get("location")!), cookie: cookiesOf(start) };
+}
+const finishSignUp = ({ page, cookie }: { page: URL; cookie: string }) =>
+  call(`/auth/callback?code=g1&state=${encodeURIComponent(page.searchParams.get("state")!)}`, { headers: { cookie } });
+
+async function signUpAs(sub: string, name: string, email = `${sub}@example.org`) {
+  Object.assign(google.person, { sub, email, name });
+  const done = await finishSignUp(await startSignUp());
+  assert.equal(done.status, 302, await done.clone().text());
+  assert.equal(done.headers.get("location"), `${ORIGIN}/account?lang=de`);
+  const cookie = cookiesOf(done);
+  const open = async () => call("/account?lang=de", { headers: { cookie } });
+  const post = (values: Record<string, string>, path = "/account?lang=de") => call(path, { ...form(values), headers: { cookie } });
+  return { open, post };
+}
+
+test("signing up asks only who someone is, and shows what comes next", async () => {
+  const start = await startSignUp();
+  assert.equal(start.page.searchParams.get("scope"), "openid email profile");
+  assert.equal(start.page.searchParams.get("redirect_uri"), `${ORIGIN}/auth/callback`);
+  const { open, post } = await signUpAs("ann", "<b>Ann</b>");
+  assert.match(await (await open()).text(), /Willkommen, &#60;b&#62;Ann&#60;\/b&#62;[^]*Jane Doe meldet sich unter <b>ann@example\.org/);
+  assert.equal((await post({ action: "save", company: 'A "B" GmbH', message: "x".repeat(3000) })).headers.get("location"), `${ORIGIN}/account?lang=de&saved`);
+  const page = await (await open()).text();
+  assert.match(page, /value="A &#34;B&#34; GmbH"/);
+  assert.ok(page.includes(">" + "x".repeat(2000) + "<"));
+  await signUpAs("ann", "Ann");
+  assert.match(await (await open()).text(), /A &#34;B&#34; GmbH/, "coming back keeps what was entered");
+});
+
+test("only the operator sees the list, and is told about new people once", async () => {
+  const ben = await signUpAs("ben", "Ben");
+  await signUpAs("ben", "Ben");
+  const told = google.asked.filter(({ url }) => url.includes("chat.example.com"));
+  assert.equal(told.length, 1);
+  assert.doesNotMatch(JSON.stringify(told[0].body), /ben/i);
+  assert.equal((await ben.post({ id: "ben", action: "contacted" }, "/account/list")).status, 404);
+  assert.doesNotMatch(await (await ben.open()).text(), /Anmeldungen/);
+
+  const me = await signUpAs("u1", "Me", "me@example.com");
+  const list = await (await me.open()).text();
+  assert.match(list, /<h1>Anmeldungen<\/h1>[^]*ben@example\.org/);
+  assert.doesNotMatch(list, /me@example\.com/, "the operator is not a sign-up");
+  await me.post({ id: "ben", action: "contacted" }, "/account/list");
+  assert.match(await (await ben.open()).text(), /hat sich unter/);
+  await me.post({ id: "ben", action: "delete" }, "/account/list");
+  assert.match((await ben.open()).headers.get("location")!, /\/signup/);
+});
+
+test("an account can be deleted by its person", async () => {
+  const cleo = await signUpAs("cleo", "Cleo");
+  assert.equal((await cleo.post({ action: "delete" })).status, 200);
+  assert.equal((await cleo.open()).status, 302);
+  assert.equal((await cleo.post({ action: "save", company: "again" })).headers.get("location"), `${ORIGIN}/signup?lang=de`);
+});
+
+test("a sign-up needs its own browser, a confirmed address and our own page", async () => {
+  const start = await startSignUp();
+  assert.equal((await finishSignUp({ ...start, cookie: "" })).status, 400);
+  assert.equal((await finishSignUp({ ...start, cookie: `__Host-ads-pilot-signup=${randomCode()}` })).status, 400);
+  google.person.email_verified = false;
+  assert.equal((await finishSignUp(start)).status, 400);
+  assert.equal((await call("/signup", { method: "POST", headers: { "sec-fetch-site": "cross-site" } })).status, 403);
+  assert.equal((await call("/account", { headers: { cookie: "__Host-ads-pilot-account=forged.value" } })).status, 302);
+});
+
+test("a sign-up gives no access to the server", async () => {
+  Object.assign(google.person, { sub: "dan", email: "dan@example.org" });
+  await finishSignUp(await startSignUp());
+  const start = await toGoogle();
+  const back = await call(`/auth/callback?code=g1&state=${encodeURIComponent(start.google.searchParams.get("state")!)}`, { headers: { cookie: start.cookie } });
+  assert.equal(back.status, 403);
 });
 
 test("other addresses do not exist", async () => {
