@@ -29,7 +29,7 @@ const labelOf = (row: Row) => `campaign '${row["campaign.name"]}' (${row["campai
 // ---- locations ------------------------------------------------------------------------
 
 /** Each input (geo target ID or name) -> one location. Ambiguous names are refused. */
-async function resolveLocations(ads: GoogleAds, cid: string, login: string | null, entries: string[], countryCode: string | null): Promise<Map<string, GeoTarget>> {
+export async function resolveLocations(ads: GoogleAds, cid: string, login: string | null, entries: string[], countryCode: string | null): Promise<Map<string, GeoTarget>> {
   const found = new Map<string, GeoTarget>();
   const ids = entries.filter((entry) => isNumber(entry));
   const names = entries.filter((entry) => !isNumber(entry));
@@ -144,6 +144,19 @@ export async function planLocationTargeting(ads: GoogleAds, cid: string, login: 
 
 // ---- languages ----------------------------------------------------------------------------
 
+/** Finds a language by ID, code or English name */
+export async function loadLanguages(ads: GoogleAds, cid: string, login: string | null): Promise<(entry: string) => { id: string; name: string; code: string }> {
+  const l = "language_constant";
+  const [languages] = await ads.search(cid, `SELECT ${l}.id, ${l}.code, ${l}.name, ${l}.targetable FROM ${l}`, login, 1000);
+  const lookup = new Map(languages.flatMap((r) => ["id", "code", "name"].map((key) => [String(r[`${l}.${key}`]).toLowerCase(), r] as const)));
+  return (entry) => {
+    const r = lookup.get(entry.toLowerCase());
+    if (!r) throw new Refused(`Unknown language '${entry}'. Use an ID (e.g. 1001), a code (e.g. de) or an English name (e.g. German).`);
+    if (!r[`${l}.targetable`]) throw new Refused(`Language '${r[`${l}.name`]}' cannot be targeted in Google Ads.`);
+    return { id: String(r[`${l}.id`]), name: r[`${l}.name`], code: r[`${l}.code`] };
+  };
+}
+
 export async function planLanguageTargeting(ads: GoogleAds, cid: string, login: string | null, campaignId: string, givenAdd: string[], givenRemove: string[]): Promise<Plan> {
   const [add, remove] = [givenAdd, givenRemove].map((list) => list.map((entry) => String(entry).trim()).filter(Boolean));
   if (!add.length && !remove.length) throw new Refused("Give languages to add or remove.");
@@ -151,14 +164,10 @@ export async function planLanguageTargeting(ads: GoogleAds, cid: string, login: 
   const label = labelOf(row);
   const campaign = row["campaign.resource_name"];
 
-  const l = "language_constant";
-  const [languages] = await ads.search(cid, `SELECT ${l}.id, ${l}.code, ${l}.name, ${l}.targetable FROM ${l}`, login, 1000);
-  const lookup = new Map(languages.flatMap((r) => ["id", "code", "name"].map((key) => [String(r[`${l}.${key}`]).toLowerCase(), r] as const)));
+  const find = await loadLanguages(ads, cid, login);
   const resolve = (entry: string) => {
-    const r = lookup.get(entry.toLowerCase());
-    if (!r) throw new Refused(`Unknown language '${entry}'. Use an ID (e.g. 1001), a code (e.g. de) or an English name (e.g. German).`);
-    if (!r[`${l}.targetable`]) throw new Refused(`Language '${r[`${l}.name`]}' cannot be targeted in Google Ads.`);
-    return { id: String(r[`${l}.id`]), name: r[`${l}.name`] as string, text: `language ${r[`${l}.name`]} (${r[`${l}.code`]}, ${r[`${l}.id`]}) in ${label}` };
+    const { id, name, code } = find(entry);
+    return { id, name, text: `language ${name} (${code}, ${id}) in ${label}` };
   };
   const [rows] = await ads.search(cid, "SELECT campaign_criterion.resource_name, campaign_criterion.language.language_constant " +
     `FROM campaign_criterion WHERE campaign.id = ${campaignId} AND campaign_criterion.type = LANGUAGE AND campaign_criterion.status != 'REMOVED'`, login, 1000);

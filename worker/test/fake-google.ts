@@ -51,6 +51,16 @@ export class FakeGoogle {
       if (!body.validateOnly) this.budget = Number(update.amountMicros);
       return Response.json({ results: [{ resourceName: update.resourceName }] });
     }
+    if (path.endsWith("geoTargetConstants:suggest")) {
+      return Response.json({ geoTargetConstantSuggestions: body.locationNames.names.map((searchTerm: string) => ({ searchTerm,
+        geoTargetConstant: { resourceName: "geoTargetConstants/2620", id: "2620", name: searchTerm, canonicalName: searchTerm, targetType: "Country", status: "ENABLED" } })) });
+    }
+    if (path.endsWith("googleAds:mutate")) { // new objects get an ID each, temporary names are replaced
+      return Response.json(body.validateOnly ? {} : { mutateOperationResponses: body.mutateOperations.map((operation: any, i: number) => {
+        const [[kind, { create }]] = Object.entries<any>(operation);
+        return { [kind.replace("Operation", "Result")]: { resourceName: create.resourceName?.replace(/-\d+$/, String(900 + i)) ?? `customers/${ACCOUNT}/other/${i}` } };
+      }) });
+    }
     if (path.endsWith("googleAdsFields:search")) return Response.json({ results: [{ name: "campaign.start_date_time" }, { name: "campaign.name" }] });
     if (!path.endsWith("googleAds:searchStream")) return failure({ requestError: "UNKNOWN" }, "Not in the fake account");
     if (body.query.includes("campaign.start_date ")) return failure({ queryError: "UNRECOGNIZED_FIELD" }, "Unrecognized field in the query: 'campaign.start_date'.");
