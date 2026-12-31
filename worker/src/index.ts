@@ -14,6 +14,7 @@ import { DurableObject } from "cloudflare:workers";
 import { deriveSecret, randomCode, Sealer, sha256 } from "./crypto.ts";
 import { admin, type CustomerLogin, directoryOf, serverOf, setup } from "./customers.ts";
 import { isMailPath, mailRoutes, send } from "./mail.ts";
+import { asset, plain } from "./pages.ts";
 import { isSignUpPath, signUp } from "./signup.ts";
 import { Server, type ServerSettings } from "./server.ts";
 
@@ -46,7 +47,9 @@ export default {
     const url = new URL(request.url);
     const origin = env.PUBLIC_URL || url.origin;
     if (url.origin !== origin) return text(`This server moved to ${origin}\n`, 404);
-    if (url.pathname === "/") return text("ads-pilot is running.\n");
+    if (url.pathname === "/") return plain(request, "running", env.SIGNUP && env.GOOGLE_CLIENT_ID ? { url: "/signup", en: "Create an account", de: "Konto anlegen" } : undefined);
+    const file = asset(url.pathname);
+    if (file) return file;
 
     if (env.MAIL_URL && isMailPath(url.pathname)) return mailRoutes(request, env);
 
@@ -55,16 +58,16 @@ export default {
     }
 
     const page = url.pathname === "/admin" || url.pathname.startsWith("/admin/") ? admin : url.pathname.startsWith("/setup/") ? setup : null;
-    if (page) return !env.ADMIN_TOKEN ? text("Not found\n", 404) : (await tooMany(request, env)) ?? page(request, env, origin);
+    if (page) return !env.ADMIN_TOKEN ? plain(request, "missing") : (await tooMany(request, env)) ?? page(request, env, origin);
 
     const [name, path] = splitPath(url.pathname);
-    if (!path) return text("Not found\n", 404);
+    if (!path) return plain(request, "missing");
     if (SIGN_IN_PATHS.includes(path)) {
       const refused = await tooMany(request, env);
       if (refused) return refused;
     }
     const exists = name === null ? env.GOOGLE_CLIENT_ID : env.ADMIN_TOKEN && (await directoryOf(env).has(name));
-    if (!exists) return text("Not found\n", 404);
+    if (!exists) return plain(request, "missing");
     return serverOf(env, name).handle(request, path, name === null ? origin : `${origin}/c/${name}`, name);
   },
 
@@ -89,7 +92,7 @@ function splitPath(pathname: string): [string | null, string | null] {
 
 async function tooMany(request: Request, env: Env): Promise<Response | null> {
   const { success } = await env.SIGN_IN_LIMIT.limit({ key: request.headers.get("cf-connecting-ip") ?? "unknown" });
-  return success ? null : text("Too many requests\n", 429);
+  return success ? null : plain(request, "busy");
 }
 
 /** What is stored about a customer. The Google login in it is encrypted. */
@@ -118,9 +121,9 @@ export class AdsPilot extends DurableObject<Env> {
     } catch (error) {
       this.#server = null;
       console.error("Cannot start:", error instanceof Error ? error.message : error);
-      return text("This server is not set up correctly. See the log.\n", 500);
+      return plain(request, "broken");
     }
-    return server ? server.handle(path, request) : text("This server is not set up or is blocked.\n", 403);
+    return server ? server.handle(path, request) : plain(request, "closed");
   }
 
   async sendDue(publicUrl: string, customer: string | null): Promise<void> {
