@@ -100,6 +100,9 @@ test("a report goes to the signed-in person, an email can be collected once", as
   const monthly = await tool(access, "email_reports", { monthly_report: true, send_monthly_report: new Date(Date.now() - 864e5).toISOString().slice(0, 7) });
   assert.match(monthly.monthly_report, /^on day 3/);
   assert.match(google.mails.pop().subject, /^Google Ads .* 20\d\d: Fjord Coffee$/);
+  await tool(access, "email_reports", { send_report_now: true, send_also_to: "Jane@example.com" });
+  assert.deepEqual(google.mails.splice(-2).map(({ to }) => to), ["me@example.com", "jane@example.com"]);
+  assert.match(await tool(access, "email_reports", { send_report_now: true, send_also_to: "stranger@example.net" }), /only go to people who may use this server/);
   assert.match(await tool(access, "email_reports", { send_monthly_report: "2999-01" }), /at least one finished day/);
   assert.equal((await tool(access, "email_reports", { monthly_report: false })).monthly_report, false);
   assert.match(await tool(access, "email_reports", { counts_as_inquiry: ["Nope"] }), /No active conversion action named: Nope/);

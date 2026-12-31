@@ -281,7 +281,7 @@ function signedOutEmail({ lang, email, cid }: Subscription): Content & { subject
 
 // ---- who gets what, and when --------------------------------------------------------------------------------------------
 
-export interface Wishes { weekly: boolean | null; monthly: boolean | null; sendMonth: string | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; searchTerms: boolean | null; sendNow: boolean }
+export interface Wishes { weekly: boolean | null; monthly: boolean | null; sendMonth: string | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; searchTerms: boolean | null; sendNow: boolean; alsoTo: string | null }
 
 export class Emails {
   #store: Store;
@@ -289,14 +289,17 @@ export class Emails {
   #origin: string;
   #send: (mail: Mail) => Promise<boolean>;
   #adsFor: (token: string) => GoogleAds;
+  #operator: string | null;
 
-  /** origin: where logo and font are. send: hands an email to the outbox, false if that failed */
-  constructor(store: Store, signIn: SignIn, origin: string, send: (mail: Mail) => Promise<boolean>, adsFor = (token: string): GoogleAds => new RestAds(token)) {
+  /** origin: where logo and font are. send: hands an email to the outbox, false if that failed.
+   * operator: address of the person who runs this server */
+  constructor(store: Store, signIn: SignIn, origin: string, send: (mail: Mail) => Promise<boolean>, adsFor = (token: string): GoogleAds => new RestAds(token), operator: string | null = null) {
     this.#store = store;
     this.#signIn = signIn;
     this.#origin = origin;
     this.#send = send;
     this.#adsFor = adsFor;
+    this.#operator = operator;
   }
 
   #save = (sub: Subscription) => this.#store.put("email", `${sub.user}:${sub.cid}`, sub, null);
@@ -327,19 +330,31 @@ export class Emails {
     if (wishes.sendMonth !== null && (!isMonth(wishes.sendMonth) || `${wishes.sendMonth}-01` >= day)) {
       throw new Refused(`send_monthly_report must be a month with at least one finished day, like ${monthBefore(day)}.`);
     }
+    const also = wishes.alsoTo?.trim().toLowerCase();
+    if (also && !wishes.sendMonth && !wishes.sendNow) throw new Refused("send_also_to only works together with send_report_now or send_monthly_report.");
+    // Never just any address: a text Claude reads could ask for that.
+    if (also && !this.#signIn.isListed(also) && also !== this.#operator?.toLowerCase()) {
+      throw new Refused("Reports only go to people who may use this server. For anyone else, forward the email.");
+    }
     if (sub.weekly || sub.monthly || sub.alerts) await this.#save(sub);
     else this.#store.delete("email", `${sub.user}:${cid}`);
     if (!sub.monthly) this.#store.delete("history", `${sub.user}:${cid}`);
 
     const sent: string[] = [];
+    const readers = unique([sub.email, ...(also ? [also] : [])]).map((email) => ({ ...sub, email }));
     const failed = "The email could not be sent. The settings are saved. Try again later.";
     if (wishes.sendMonth) {
-      if (!(await this.#deliver(sub, await this.#month(ads, account, sub, wishes.sendMonth, day)))) throw new AdsError(failed);
-      sent.push(`The report for ${wishes.sendMonth} is on its way to ${sub.email}.`);
+      for (const reader of readers) {
+        if (!(await this.#deliver(reader, await this.#month(ads, account, reader, wishes.sendMonth, day)))) throw new AdsError(failed);
+        sent.push(`The report for ${wishes.sendMonth} is on its way to ${reader.email}.`);
+      }
     }
     if (wishes.sendNow) {
-      if (!(await this.#deliver(sub, weeklyReport(await readWeek(ads, account, sub, lastWeek), sub)))) throw new AdsError(failed);
-      sent.push(`The report for the week from ${lastWeek} is on its way to ${sub.email}.`);
+      const week = await readWeek(ads, account, sub, lastWeek);
+      for (const reader of readers) {
+        if (!(await this.#deliver(reader, weeklyReport(week, reader)))) throw new AdsError(failed);
+        sent.push(`The report for the week from ${lastWeek} is on its way to ${reader.email}.`);
+      }
     }
     return {
       account_name: account.name, goes_to: sub.email, weekly_report: sub.weekly ? `Mondays after ${REPORT_HOUR}:00 (${account.timeZone})` : false,
