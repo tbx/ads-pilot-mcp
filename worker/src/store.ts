@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS changes (n INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NU
 
 /** code: finished sign-ins that Claude has not picked up yet. session: signed-in people. unlocked: per person.
  * email: who gets reports about which account. history: changes from Google for the next monthly report. upload: links for images, by the digest of their code */
-type Kind = "code" | "session" | "unlocked" | "email" | "history" | "upload";
+type Kind = "code" | "session" | "unlocked" | "email" | "history" | "address" | "upload";
 
 export class Store implements ChangeLog {
   #storage: DurableObjectStorage;
