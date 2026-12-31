@@ -44,9 +44,12 @@ export interface Content {
   /** Shown next to the subject in the inbox */
   preview: string;
   blocks: Block[];
-  /** Why the reader gets this email, and how to stop it */
-  footer: string;
 }
+
+/** The same under every email. Clients read them too, so it never says how to use Ads-Pilot or what to ask Claude. */
+const footer = (lang: Lang) => (lang === "de"
+  ? { before: "Automatisch erstellt mit ", product: "https://leingruber.com/ads-pilot/de/", by: " von ", company: "https://leingruberconsulting.com/de/" }
+  : { before: "Created automatically with ", product: "https://leingruber.com/ads-pilot/", by: " by ", company: "https://leingruberconsulting.com/" });
 
 // ---- design ----------------------------------------------------------------------------------------------
 
@@ -89,7 +92,7 @@ ${change ? `<div ${color("muted")}font-size:14px;line-height:1.4"><span ${color(
       const lines = [];
       for (let i = 0; i < block.items.length; i += 2) {
         const [left, right] = block.items.slice(i, i + 2);
-        lines.push(`<tr>${cell(left)}<td width="2%" style="font-size:0">&nbsp;</td>${right ? cell(right) : "<td></td>"}</tr>`);
+        lines.push(right ? `<tr>${cell(left)}<td width="2%" style="font-size:0">&nbsp;</td>${cell(right)}</tr>` : `<tr>${cell(left).replace('width="49%"', 'colspan="3"')}</tr>`);
       }
       return `<div style="margin:8px 0 0">${table(lines.join(`<tr><td colspan="3" height="8" style="font-size:0;line-height:8px">&nbsp;</td></tr>`), ` style="table-layout:fixed"`)}</div>`;
     }
@@ -134,7 +137,10 @@ function blockText(block: Block): string {
 
 /** origin: this server's address, where photo and font are */
 export function compose(origin: string, content: Content): { html: string; text: string } {
-  const { lang, kind, tone = "good", title, lead, preview, blocks, footer } = content;
+  const { lang, kind, tone = "good", title, lead, preview, blocks } = content;
+  const { before, product, by, company } = footer(lang);
+  // As quiet as the text around it. The span keeps the color in programs that paint links blue themselves.
+  const link = (text: string, url: string) => `<a href="${url}" ${color("muted")}text-decoration:none"><span ${color("muted")}text-decoration:none">${text}</span></a>`;
   const html = `<!doctype html>
 <html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">
@@ -149,12 +155,12 @@ ${table(`<tr><td class="head" style="background:#101010;border-radius:6px 6px 0 
 <h1 class="fg title" style="color:${LIGHT.fg};margin:0 0 12px;font-family:${DISPLAY};font-size:34px;font-weight:700;line-height:1.15;letter-spacing:-0.02em">${safe(title)}</h1>
 ${lead ? `<p ${color("muted")}margin:0 0 28px;font-size:17px;line-height:1.5">${safe(lead)}</p>` : ""}
 ${blocks.map(blockHtml).join("\n")}
-<p class="muted line" style="color:${LIGHT.muted};border-top:1px solid ${LIGHT.line};margin:40px 0 0;padding:18px 0 0;font-size:13px;line-height:1.5">${safe(footer)}</p>
+<p class="muted line" style="color:${LIGHT.muted};border-top:1px solid ${LIGHT.line};margin:40px 0 0;padding:18px 0 0;font-size:13px;line-height:1.5">${before}${link("Ads-Pilot", product)}${by}${link("Leingruber Consulting", company)}.</p>
 </td></tr>`, ` style="max-width:600px"`)}
 <!--[if mso]></td></tr></table><![endif]-->
 </td></tr>`, ` class="back" style="background:${LIGHT.back}"`)}
 </body></html>`;
-  const text = [`${kind}: ${title}`, lead ?? "", "", ...blocks.map(blockText), "", "--", footer].join("\n").replace(/\n{3,}/g, "\n\n");
+  const text = [`${kind}: ${title}`, lead ?? "", "", ...blocks.map(blockText), "", "--", `${before}Ads-Pilot${by}Leingruber Consulting.`].join("\n").replace(/\n{3,}/g, "\n\n");
   return { html, text: `${text}\n` };
 }
 

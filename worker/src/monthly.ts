@@ -11,7 +11,7 @@ import { formatId } from "./config.ts";
 import type { Subscription } from "./emails.ts";
 import type { Row } from "./format.ts";
 import type { Block, Content } from "./mail.ts";
-import { type Account, addDays, between, campaignTable, costOf, figures, footer, leadsIn, sum, type Totals, type Words, words } from "./report-parts.ts";
+import { type Account, addDays, between, CALL, callNote, campaignTable, costOf, type Counting, figures, leadsIn, newsletter, type OtherAction, otherActions, readConversions, sum, type Totals, type Words, words } from "./report-parts.ts";
 import type { Store } from "./store.ts";
 
 /** Google shows changes of the last 30 days only. One day less, because its days may start at another time than ours. */
@@ -33,7 +33,7 @@ const min = (a: string, b: string) => (a < b ? a : b);
 // ---- reading ---------------------------------------------------------------------------------------------------
 
 export interface History { month: string; from: string; to: string; changes: Change[] }
-type Reader = Pick<Subscription, "cid" | "login" | "leads">;
+type Reader = Counting;
 
 async function events(ads: GoogleAds, { cid, login }: Reader, from: string, to: string): Promise<Change[] | null> {
   try {
@@ -67,6 +67,9 @@ export interface Period {
   /** Share of possible impressions missed: too little budget, or too low a rank */
   missed: Map<string, { budget: number; rank: number }>;
   wasted: { term: string; cost: number }[];
+  others: OtherAction[];
+  /** Some inquiries were calls from ads */
+  calls: boolean;
 }
 export interface Month extends Period { month: string; whole: boolean }
 
@@ -91,9 +94,9 @@ export async function readPeriod(ads: GoogleAds, account: Account, reader: Reade
   const missingFrom = max(useful ? addDays(useful.to, 1) : first, oldest);
   // Google does not offer these in every account. The report works without them.
   const ifPossible = (query: string, maxRows: number) => ads.search(cid, query, login, maxRows).then(([rows]) => rows).catch((error) => { if (error instanceof AdsError) return []; throw error; });
-  const [costs, converted, recent, entries, shares, expensive, worked] = await Promise.all([
+  const [costs, { rows: converted, others }, recent, entries, shares, expensive, worked] = await Promise.all([
     search(`SELECT segments.date, campaign.id, campaign.name, metrics.cost_micros, metrics.clicks FROM campaign WHERE ${between(start, last)} AND metrics.impressions > 0`),
-    search(`SELECT segments.date, segments.conversion_action_name, campaign.id, campaign.name, metrics.conversions, metrics.all_conversions FROM campaign WHERE ${between(start, last)} AND metrics.all_conversions > 0`),
+    readConversions(ads, reader, start, last),
     missingFrom <= last ? events(ads, reader, missingFrom, last) : [],
     log.since(addDays(first, -1)),
     ifPossible(`SELECT campaign.id, metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share FROM campaign WHERE ${between(first, last)} AND metrics.impressions > 0`, 5000),
@@ -147,6 +150,7 @@ export async function readPeriod(ads: GoogleAds, account: Account, reader: Reade
   return {
     account, cid, first, last, campaigns: [...campaigns.values()], changes, running,
     missed: new Map(shares.map((row) => [String(row["campaign.id"]), { budget: row["metrics.search_budget_lost_impression_share"] ?? 0, rank: row["metrics.search_rank_lost_impression_share"] ?? 0 }])),
+    others, calls: converted.some((row) => row["segments.conversion_action_name"] === CALL && row["segments.date"] >= first),
     wasted: [...wasted].map(([term, cost]) => ({ term, cost })).sort((a, b) => b.cost - a.cost),
   };
 }
@@ -285,13 +289,16 @@ export function monthlyReport(data: Month, { lang, searchTerms, outlook }: Pick<
   const [now, then] = [add(all), add(all.map((c) => c.before))];
   const active = all.filter((c) => c.cost > 0 || c.leads > 0).sort((a, b) => b.leads - a.leads || b.cost - a.cost);
 
+  const name = whole ? monthOf(startBefore) : w.range(...before);
+  const signUps = newsletter(w, data.others, [first, last], before, name);
   const blocks: Block[] = [
-    figures(w, now, then, { to: whole ? t(`on ${monthOf(startBefore)}`, "zum Vormonat") : t(`on the same days of ${monthOf(startBefore)}`, `zu den gleichen Tagen im ${monthOf(startBefore)}`), name: whole ? monthOf(startBefore) : w.range(...before) }),
+    figures(w, now, then, { to: whole ? t(`on ${monthOf(startBefore)}`, "zum Vormonat") : t(`on the same days of ${monthOf(startBefore)}`, `zu den gleichen Tagen im ${monthOf(startBefore)}`), name }, signUps?.total),
     ...campaignTable(w, active, t("No campaign was active this month.", "In diesem Monat war keine Kampagne aktiv.")),
   ];
+  blocks.push(...(signUps?.blocks ?? []), ...otherActions(w, data.others, [first, last], before, name));
   const { blocks: story, compared } = changesAndOutlook(data, w, { searchTerms, outlook });
   blocks.push(...story);
-  blocks.push({ type: "text", muted: true, text: t("Google often adds inquiries days later, so the numbers can still rise a little.", "Google trägt Anfragen oft erst Tage später nach. Die Zahlen können also noch etwas steigen.") +
+  blocks.push({ type: "text", muted: true, text: t("Google often adds inquiries days later, so the numbers can still rise a little.", "Google trägt Anfragen oft erst Tage später nach. Die Zahlen können also noch etwas steigen.") + (data.calls ? ` ${callNote(w)}` : "") +
     (compared ? t(" A comparison of before and after does not prove a cause.", " Ein Vergleich von vorher und nachher beweist keine Ursache.") : "") });
 
   const title = `${monthOf(first)} ${first.slice(0, 4)}`;
@@ -299,6 +306,6 @@ export function monthlyReport(data: Month, { lang, searchTerms, outlook }: Pick<
     subject: `Google Ads ${title}: ${account.name}`, lang, kind: t(`Monthly report, ${title}`, `Monatsbericht ${title}`), title: account.name,
     lead: t(`${Number(first.slice(8))} to ${fullDate(last)}, Google Ads account ${formatId(data.cid)}`, `1. bis ${fullDate(last)}, Google-Ads-Konto ${formatId(data.cid)}`),
     preview: t(`${count(now.leads)} inquiries, ${money(now.cost)} cost`, `${count(now.leads)} ${count(now.leads) === "1" ? "Anfrage" : "Anfragen"}, ${money(now.cost)} Kosten`),
-    blocks, footer: footer(t),
+    blocks,
   };
 }

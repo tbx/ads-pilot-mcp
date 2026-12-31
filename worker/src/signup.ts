@@ -163,7 +163,6 @@ function signUpEmail(origin: string, list: string, operator: Operator, person: {
     blocks: [{ type: "rows", items: [["E-Mail", person.email], ["Sprache", person.lang === "de" ? "Deutsch" : "Englisch"]] },
       { type: "button", label: "Alle Anmeldungen ansehen", url: list },
       { type: "text", muted: true, text: "Eine Antwort auf diese E-Mail geht direkt an diese Person." }],
-    footer: `Diese E-Mail geht an ${operator.email}, weil neue Anmeldungen bei Ads-Pilot dorthin gemeldet werden.`,
   }) };
 }
 
