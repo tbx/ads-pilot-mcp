@@ -399,9 +399,10 @@ export const TOOLS: Tool[] = [
 
   { name: "email_reports", description: `Weekly report, monthly report and warnings about one account by email. They go to the email address the user is
     signed in with, and to nobody outside this server's own users. Give only what should change; without any option, shows the current settings.
-    weekly_report: every Monday, the week before compared with the one before that. monthly_report: on day 3 of every
-    month, for clients: the numbers, the three most important changes and an outlook. outlook: up to 4 short points for the end
-    of the next monthly report, in the user's words and the report's language; an empty list goes back to points suggested from
+    weekly_report: every Monday, the week before. monthly_report: on day 3 of every month. Both are for clients too: the
+    numbers against the time before, the three most important changes and an outlook. If the conversion tracking was changed
+    in one of the two months, the comparison misleads: then suggest the weekly report. outlook: up to 4 short points for the end
+    of the next report, in the user's words and the report's language; an empty list goes back to points suggested from
     the numbers. Never invent plans. warnings: a daily check, with an
     email only if yesterday's cost is unusually high, the ads stopped, or inquiries dropped by half.
     counts_as_inquiry: exact names of the conversion actions that count as an inquiry (see list_conversion_actions);
