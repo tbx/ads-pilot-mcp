@@ -10,7 +10,7 @@
 
 import { AdsError, SignInExpired } from "./ads.ts";
 import { hmac, randomCode, type Sealer, sha256 } from "./crypto.ts";
-import { consentPage, html, messagePage } from "./pages.ts";
+import { CONNECTORS, consentPage, html, type Link, messagePage } from "./pages.ts";
 import type { Store } from "./store.ts";
 
 const ADS_SCOPE = "https://www.googleapis.com/auth/adwords";
@@ -55,7 +55,7 @@ export interface SignedIn { user: string; email: string; googleToken: string }
 /** Refusals of /register and /token, as Claude expects them */
 const refuse = (error: string, description: string, status = 400) =>
   Response.json({ error, error_description: description }, { status, headers: { "cache-control": "no-store" } });
-const message = (title: string, text: string, status = 400) => html(messagePage(title, text), status);
+const message = (title: string, text: string, status = 400, link: Link | undefined = CONNECTORS) => html(messagePage(title, text, link), status);
 const EXPIRED = () => message("Anmeldung abgelaufen", "Bitte in Claude noch einmal auf Verbinden klicken, im selben Browser.");
 
 export class SignIn {
@@ -151,6 +151,9 @@ export class SignIn {
   async #authorize(request: Request): Promise<Response> {
     const query = new URL(request.url).searchParams;
     const [clientId, redirectUri, state, challenge] = ["client_id", "redirect_uri", "state", "code_challenge"].map((name) => query.get(name));
+    if (!clientId && !redirectUri) {
+      return message("Bitte in Claude starten", "Diese Seite öffnet sich von selbst, wenn Sie in Claude beim Konnektor Ads-Pilot auf Verbinden klicken. Direkt aufgerufen fehlt ihr die Anfrage von Claude.");
+    }
     if (!redirectUri || !(await this.#mayUse(clientId, redirectUri))) {
       return message("Anmeldung nicht möglich", "Dieser Link gehört nicht zu Claude. Bitte in Claude den Konnektor entfernen und neu hinzufügen.");
     }

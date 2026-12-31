@@ -8,7 +8,7 @@ const base64 = (buffer: ArrayBuffer | Uint8Array) => {
   for (const byte of new Uint8Array(buffer)) text += String.fromCharCode(byte);
   return btoa(text);
 };
-const unbase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+export const unbase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 const urlSafe = (text: string) => text.replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 
 /** 256 random bits, safe in URLs */

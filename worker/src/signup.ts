@@ -13,7 +13,7 @@ import { directoryOf } from "./customers.ts";
 import type { Env } from "./index.ts";
 import { compose, type Mail, send } from "./mail.ts";
 import { askGoogle, claimsOf, GOOGLE_SIGN_IN, redirect } from "./oauth.ts";
-import { html } from "./pages.ts";
+import { html, plain } from "./pages.ts";
 import { accountPage, type Lang, listPage, noticePage, signUpPage } from "./signup-pages.ts";
 
 const PREFIX = "signup."; // tells our way back from Google from the one of Claude: both use the same address
@@ -106,7 +106,7 @@ export async function signUp(request: Request, env: Env, origin: string, later: 
     }
 
     case "POST /account/list": {
-      if (!session || !isOperator(session.email)) return new Response("Not found\n", { status: 404 });
+      if (!session || !isOperator(session.email)) return plain(request, "missing");
       const form = new URLSearchParams(await request.text());
       const id = form.get("id") ?? "";
       if (form.get("action") === "delete") await accounts.remove(id);
@@ -114,7 +114,7 @@ export async function signUp(request: Request, env: Env, origin: string, later: 
       return redirect(`${origin}/account`);
     }
 
-    default: return new Response("Not found\n", { status: 404 });
+    default: return plain(request, "missing");
   }
 }
 

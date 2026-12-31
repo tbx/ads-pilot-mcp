@@ -99,7 +99,7 @@ const answer = (body: object, status = 200) => Response.json(body, { status, hea
 /** The page itself (GET), what it is for ({code}) and one image ({code, name, data}). */
 export async function handleUpload(request: Request, desk: Desk): Promise<Response> {
   const lang: Lang = new URL(request.url).searchParams.get("lang") === "en" ? "en" : "de";
-  if (request.method === "GET") return html(uploadPage(lang), 200, "img-src blob:; ");
+  if (request.method === "GET") return html(uploadPage(lang), 200, "blob: ");
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { allow: "GET, POST" } });
   if (Number(request.headers.get("content-length") ?? Infinity) > MAX_BYTES * 1.4) return answer({ error: "too_large" }, 413);
   const body: any = await request.json().catch(() => null);
