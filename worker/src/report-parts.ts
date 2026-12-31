@@ -117,6 +117,4 @@ export function campaignTable({ t, money, count }: Words, campaigns: ({ name: st
   ];
 }
 
-/** Clients read these emails too, so no email about an account says how to use Ads-Pilot or what to ask Claude. */
-export const footer = (t: Words["t"]) => t("Created automatically with Ads-Pilot.", "Automatisch erstellt mit Ads-Pilot.");
 
