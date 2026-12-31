@@ -92,7 +92,7 @@ ${change ? `<div ${color("muted")}font-size:14px;line-height:1.4"><span ${color(
       const lines = [];
       for (let i = 0; i < block.items.length; i += 2) {
         const [left, right] = block.items.slice(i, i + 2);
-        lines.push(`<tr>${cell(left)}<td width="2%" style="font-size:0">&nbsp;</td>${right ? cell(right) : "<td></td>"}</tr>`);
+        lines.push(right ? `<tr>${cell(left)}<td width="2%" style="font-size:0">&nbsp;</td>${cell(right)}</tr>` : `<tr>${cell(left).replace('width="49%"', 'colspan="3"')}</tr>`);
       }
       return `<div style="margin:8px 0 0">${table(lines.join(`<tr><td colspan="3" height="8" style="font-size:0;line-height:8px">&nbsp;</td></tr>`), ` style="table-layout:fixed"`)}</div>`;
     }

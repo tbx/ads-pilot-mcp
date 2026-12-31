@@ -59,7 +59,7 @@ function account({ days, broken }: { days?: Days; broken?: string } = {}): Googl
       if (query.includes("metrics.clicks")) return current ? [spent(CAFES, 212.4, 148), spent(OFFICE, 164.9, 97), spent(PMAX, 98.15, 203), spent(BRAND, 12.3, 41)].map((row) => ({ ...row, "segments.date": MONDAY }))
         : [spent(CAFES, 224.1, 139), spent(OFFICE, 151.2, 90), spent(PMAX, 101.6, 180), spent(BRAND, 11.9, 38)];
       return [got(CAFES, "2026-12-21", FORM), got(CAFES, "2026-12-23", FORM), got(CAFES, "2026-12-23", CALL), got(PMAX, "2026-12-26", FORM), got(BRAND, "2026-12-22", CALL),
-        got(OFFICE, "2026-12-22", NEWS), got(PMAX, "2026-12-24", ROUTE, 3), got(PMAX, "2026-12-24", MAPS, 44), got(CAFES, "2026-12-15", FORM, 2), got(PMAX, "2026-12-16", CALL), got(PMAX, "2026-12-16", ROUTE)];
+        got(OFFICE, "2026-12-22", NEWS), got(PMAX, "2026-12-24", ROUTE, 3), got(PMAX, "2026-12-24", MAPS, 44), got(CAFES, "2026-12-15", FORM, 2), got(PMAX, "2026-12-16", CALL), got(PMAX, "2026-12-16", ROUTE), got(PMAX, "2026-12-17", NEWS)];
     };
     return [rows(), false];
   };
@@ -88,7 +88,7 @@ test("the weekly report adds up, and lists every inquiry once", async () => {
   const { subject, html, text } = mail(weeklyReport(week, period, SUB), "wochenbericht");
   assert.equal(subject, "Google Ads KW 52: Fjord Kaffee GmbH");
   const words = plain(text);
-  for (const part of ["21. bis 27. Dezember 2026", "Anfragen: 6 (Vorwoche: 3)", "Anruf über Anzeige (Marke Fjord Kaffee)", "Routen in Google Maps | Anzahl: 3 | Vorwoche: 1", "Newsletter-Anmeldung | Anzahl: 1 | Vorwoche: 0", "Als Anruf zählt auch ein Tippen", "Kosten pro Anfrage: 81 € (Vorwoche: 163 €)", "„Kaffee fürs Büro“: Tagesbudget 20 € statt 30 €",
+  for (const part of ["21. bis 27. Dezember 2026", "Anfragen: 6 (Vorwoche: 3)", "Anruf über Anzeige (Marke Fjord Kaffee)", "Routen in Google Maps | Anzahl: 3 | Vorwoche: 1", "Newsletter-Anmeldungen: 1 (Vorwoche: 1)", "Kaffee fürs Büro | Anzahl: 1 | Vorwoche: 0", "Performance Max Deutschland | Anzahl: 0 | Vorwoche: 1", "Als Anruf zählt auch ein Tippen", "Kosten pro Anfrage: 81 € (Vorwoche: 163 €)", "„Kaffee fürs Büro“: Tagesbudget 20 € statt 30 €",
     "„Kaffee fürs Büro“ überarbeiten: 165 € in 5 Wochen ausgegeben, keine Anfrage.", "„kaffeemaschine reparatur“ (31 €)"]) assert.ok(words.includes(part), `${part}
 ${words}`);
   assert.doesNotMatch(words, /Anfragen: 6 \([+-]|44|Wegbeschreibung/, "no percentages of a few inquiries, no clicks around in Google Maps");
