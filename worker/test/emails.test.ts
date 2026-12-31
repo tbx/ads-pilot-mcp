@@ -10,6 +10,7 @@ import type { GoogleAds } from "../src/ads.ts";
 import { Emails, findWarnings, readWeek, type Subscription, warningEmail, weeklyReport } from "../src/emails.ts";
 import type { Row } from "../src/format.ts";
 import { compose, type Content, type Mail } from "../src/mail.ts";
+import { readPeriod } from "../src/monthly.ts";
 import { localTime, readAccount } from "../src/report-parts.ts";
 
 const CID = "1234567890";
@@ -33,19 +34,26 @@ function account({ days, broken }: { days?: Days; broken?: string } = {}): Googl
       if (broken && query.includes(broken)) throw new Error("broken");
       if (query.includes("FROM customer LIMIT 1")) return [{ "customer.descriptive_name": "Fjord Kaffee GmbH", "customer.currency_code": "EUR", "customer.time_zone": "Europe/Berlin", "customer.manager": false }];
       if (query.includes("FROM conversion_action")) return [FORM, CALL, NEWS, ROUTE].map((name) => ({ "conversion_action.name": name }));
+      if (days && !to) return []; // changes, and what is running
       if (days) {
         const list = [...Array(35).keys()].map((i) => ({ i, day: new Date(Date.parse(to) - i * 864e5).toISOString().slice(0, 10) }));
         if (query.includes("FROM campaign")) return from === to ? [spent(CAFES, days.last - 20, 1), spent(OFFICE, 20, 1)] : [spent(CAFES, (days.usual - 20) * 28, 1), spent(OFFICE, 20 * 28, 1)];
         if (query.includes("cost_micros")) return list.map(({ i, day }) => ({ "segments.date": day, "metrics.cost_micros": (i ? days.usual : days.last) * 1e6 }));
         return list.filter(({ i }) => days.leads(i)).map(({ i, day }) => got({}, day, FORM, days.leads(i)));
       }
-      const current = from === MONDAY;
+      if (query.includes("FROM change_event")) return [{ "change_event.change_date_time": "2026-12-23 10:00:00", "change_event.change_resource_type": "CAMPAIGN_BUDGET", "change_event.change_resource_name": `customers/${CID}/campaignBudgets/7`,
+        "change_event.resource_change_operation": "UPDATE", "change_event.changed_fields": "amountMicros", "change_event.old_resource": { campaign_budget: { amount_micros: 30e6 } },
+        "change_event.new_resource": { campaign_budget: { amount_micros: 20e6 } }, "change_event.client_type": "GOOGLE_ADS_API", "campaign.id": 2 }];
+      if (query.includes("campaign.status")) return [CAFES, OFFICE, PMAX, BRAND].map((c) => ({ ...c, "campaign.status": "ENABLED" }));
+      if (query.includes("lost_impression_share")) return [{ "campaign.id": 1, "metrics.search_budget_lost_impression_share": 0.23, "metrics.search_rank_lost_impression_share": 0.1 }];
+      // The weeks before are only read for the changes, day by day.
+      const current = from === MONDAY || from === "2026-11-23";
       if (query.includes("FROM campaign_search_term_view")) return [got(PMAX, "2026-12-26", FORM, 1, { "campaign_search_term_view.search_term": "kaffee großhandel" })];
       if (query.includes("all_conversions = 0")) return [["kaffeemaschine reparatur", 31.4], ["nespresso kapseln", 18.2], ["kaffee bilder", 2]].map(([t, c]) => ({ "search_term_view.search_term": t, "metrics.cost_micros": Number(c) * 1e6 }));
       if (query.includes("FROM search_term_view")) return [
         got(CAFES, "2026-12-21", FORM, 1, term("röstkaffee lieferant café", "kaffee lieferant")), got(CAFES, "2026-12-23", FORM, 1, term("espressobohnen gastronomie", "espresso gastronomie")),
         got(OFFICE, "2026-12-22", NEWS, 1, term("kaffee büro", "kaffee büro"))];
-      if (query.includes("metrics.clicks")) return current ? [spent(CAFES, 212.4, 148), spent(OFFICE, 164.9, 97), spent(PMAX, 98.15, 203), spent(BRAND, 12.3, 41)]
+      if (query.includes("metrics.clicks")) return current ? [spent(CAFES, 212.4, 148), spent(OFFICE, 164.9, 97), spent(PMAX, 98.15, 203), spent(BRAND, 12.3, 41)].map((row) => ({ ...row, "segments.date": MONDAY }))
         : [spent(CAFES, 224.1, 139), spent(OFFICE, 151.2, 90), spent(PMAX, 101.6, 180), spent(BRAND, 11.9, 38)];
       return current ? [got(CAFES, "2026-12-21", FORM), got(CAFES, "2026-12-23", FORM), got(CAFES, "2026-12-23", CALL), got(PMAX, "2026-12-26", FORM), got(BRAND, "2026-12-22", CALL),
         got(OFFICE, "2026-12-22", NEWS), got(PMAX, "2026-12-24", ROUTE, 3)] : [got(CAFES, "2026-12-15", FORM, 2), got(PMAX, "2026-12-16", CALL)];
@@ -55,6 +63,7 @@ function account({ days, broken }: { days?: Days; broken?: string } = {}): Googl
   return { search } as unknown as GoogleAds;
 }
 
+const NO_LOG = { since: async () => [] };
 const SUB: Subscription = { user: "u1", email: "me@example.com", cid: CID, login: null, lang: "de", weekly: true, alerts: true, leads: [], searchTerms: true };
 const mail = (content: Content & { subject: string }, name: string) => {
   const made = compose(ORIGIN, content);
@@ -67,32 +76,34 @@ const plain = (text: string) => text.replace(/[\u00a0\u202f]/g, " ");
 test("the weekly report adds up, and lists every inquiry once", async () => {
   const ads = account();
   const week = await readWeek(ads, await readAccount(ads, CID, null), SUB, MONDAY);
+  const period = await readPeriod(ads, week.account, SUB, [MONDAY, "2026-12-27"], "2026-12-28", NO_LOG);
   assert.deepEqual([week.now.leads, week.before.leads, week.now.clicks, week.before.clicks], [5, 3, 489, 447]);
   assert.equal(Math.round(week.now.cost * 100), 48775);
   assert.equal(week.inquiries.length, 5);
   assert.deepEqual(week.inquiries.map(({ term }) => term), ["röstkaffee lieferant café", null, "espressobohnen gastronomie", null, "kaffee großhandel"]);
-  assert.deepEqual(week.others, [{ action: ROUTE, count: 3 }, { action: NEWS, count: 1 }]);
 
-  const { subject, html, text } = mail(weeklyReport(week, SUB), "wochenbericht");
+  const { subject, html, text } = mail(weeklyReport(week, period, SUB), "wochenbericht");
   assert.equal(subject, "Google Ads KW 52: Fjord Kaffee GmbH");
   const words = plain(text);
-  for (const part of ["21. bis 27. Dezember 2026", "Kosten pro Anfrage: 98 €", "2 Anfragen mehr als in der Vorwoche.", "ZÄHLEN NICHT ALS ANFRAGE",
-    "„Kaffee fürs Büro“ hat 165 € ausgegeben, ohne Anfrage.", "„kaffeemaschine reparatur“ (31 €)"]) assert.ok(words.includes(part), `${part}\n${words}`);
+  for (const part of ["21. bis 27. Dezember 2026", "Anfragen: 5 (Vorwoche: 3)", "Kosten pro Anfrage: 98 € (Vorwoche: 163 €)", "„Kaffee fürs Büro“: Tagesbudget 20 € statt 30 €",
+    "„Kaffee fürs Büro“ überarbeiten: 165 € in 5 Wochen ausgegeben, keine Anfrage.", "„kaffeemaschine reparatur“ (31 €)"]) assert.ok(words.includes(part), `${part}
+${words}`);
+  assert.doesNotMatch(words, /Anfragen: 5 \([+-]|Newsletter|Wegbeschreibung/, "no percentages of a few inquiries, and only what counts");
   assert.ok(html.length < 100_000, "Gmail cuts longer emails off");
-  assert.doesNotMatch(mail(weeklyReport(week, { ...SUB, lang: "en", searchTerms: false }), "weekly-report-en").text, /röstkaffee lieferant|Anfragen/);
+  assert.doesNotMatch(mail(weeklyReport(week, period, { ...SUB, lang: "en", searchTerms: false }), "weekly-report-en").text, /röstkaffee lieferant|Anfragen/);
 });
 
 test("what counts as an inquiry can be chosen", async () => {
   const ads = account();
   const week = await readWeek(ads, await readAccount(ads, CID, null), { ...SUB, leads: [CALL, NEWS] }, MONDAY);
   assert.equal(week.now.leads, 3);
-  assert.deepEqual(week.others.map(({ action }) => action), [FORM, ROUTE]);
 });
 
 test("names from an account cannot break the email", async () => {
   const ads = account();
   const week = await readWeek(ads, { name: `<script>"x"</script>`, currency: "EUR", timeZone: "UTC" }, SUB, MONDAY);
-  assert.doesNotMatch(compose(ORIGIN, weeklyReport(week, SUB)).html, /<script/);
+  const period = await readPeriod(ads, week.account, SUB, [MONDAY, "2026-12-27"], "2026-12-28", NO_LOG);
+  assert.doesNotMatch(compose(ORIGIN, weeklyReport(week, period, SUB)).html, /<script/);
 });
 
 test("warnings: high cost, stopped ads, fewer inquiries, and none on a normal day", async () => {
@@ -116,7 +127,7 @@ test("warnings: high cost, stopped ads, fewer inquiries, and none on a normal da
 test("the clock: once per week and day, in the account's time zone, and again if sending failed", async () => {
   assert.deepEqual(localTime(Date.parse("2026-12-27T23:30:00Z"), "Europe/Berlin"), { day: "2026-12-28", hour: 0 });
   const saved = new Map<string, Subscription>([["x", { ...SUB, lastWeek: "2026-12-14", lastDay: "2026-12-26" }]]);
-  const store: any = { all: async () => structuredClone([...saved.values()]), put: async (_: string, _key: string, sub: Subscription) => void saved.set("x", structuredClone(sub)) };
+  const store: any = { ...NO_LOG, all: async () => structuredClone([...saved.values()]), put: async (_: string, _key: string, sub: Subscription) => void saved.set("x", structuredClone(sub)) };
   let token: string | null = "google", works = true;
   const sent: Mail[] = [];
   const signIn: any = { isListed: () => true, offlineToken: async () => token };

@@ -9,10 +9,10 @@ import { AdsError, type GoogleAds, RestAds } from "./ads.ts";
 import { formatId, Refused } from "./config.ts";
 import { type Row, unique } from "./format.ts";
 import { type Block, type Cell, compose, type Content, type Lang, type Mail } from "./mail.ts";
-import { historyFrom, type History, isMonth, monthBefore, monthlyReport, readMonth } from "./monthly.ts";
+import { changesAndOutlook, historyFrom, type History, isMonth, monthBefore, monthlyReport, type Period, readMonth, readPeriod } from "./monthly.ts";
 import type { SignIn } from "./oauth.ts";
-import { type Account, addDays, between, campaignTable, costOf, figures, footer, leadsIn, localTime, mondayOf, per, readAccount, sum, type Totals,
-  weekday, weekNumber, type Words, words } from "./report-parts.ts";
+import { type Account, addDays, between, campaignTable, costOf, figures, footer, leadsIn, localTime, mondayOf, readAccount, sum, type Totals,
+  weekday, weekNumber, words } from "./report-parts.ts";
 import type { Store } from "./store.ts";
 
 /** What one person wants to get about one account */
@@ -24,7 +24,7 @@ export interface Subscription {
   searchTerms: boolean;
   /** Every month. Missing in settings from before the monthly report */
   monthly?: boolean;
-  /** Own words for the outlook of the next monthly report, instead of what the numbers suggest */
+  /** Own words for the outlook of the next report, instead of what the numbers suggest */
   outlook?: string[];
   /** Monday of the last week reported, the last day checked, and the last month reported (YYYY-MM) */
   lastWeek?: string; lastDay?: string; lastMonth?: string;
@@ -52,8 +52,7 @@ interface Inquiry { day: string; action: string; campaign: string; count: number
 export interface Week {
   account: Account; cid: string; monday: string;
   now: Totals; before: Totals;
-  campaigns: Campaign[]; inquiries: Inquiry[]; others: { action: string; count: number }[];
-  wasted: { term: string; cost: number }[];
+  campaigns: Campaign[]; inquiries: Inquiry[];
 }
 
 const CONVERSIONS = "segments.date, segments.conversion_action_name, campaign.id, campaign.name, metrics.conversions, metrics.all_conversions";
@@ -67,12 +66,11 @@ export async function readWeek(ads: GoogleAds, account: Account, { cid, login, l
   const costs = (where: string) => search(`SELECT campaign.id, campaign.name, metrics.cost_micros, metrics.clicks FROM campaign WHERE ${where} AND metrics.impressions > 0`);
   const conversions = (where: string) => search(`SELECT ${CONVERSIONS} FROM campaign WHERE ${where} AND metrics.all_conversions > 0`);
 
-  const [cost, costBefore, converted, convertedBefore, searchTerms, pmaxTerms, expensive] = await Promise.all([
+  const [cost, costBefore, converted, convertedBefore, searchTerms, pmaxTerms] = await Promise.all([
     costs(week), costs(weekBefore), conversions(week), conversions(weekBefore),
     ifPossible(`SELECT ${CONVERSIONS}, segments.keyword.info.text, search_term_view.search_term FROM search_term_view WHERE ${week} AND metrics.all_conversions > 0`),
     ifPossible(`SELECT ${CONVERSIONS}, campaign_search_term_view.search_term FROM campaign_search_term_view WHERE ${week} ` +
       "AND campaign.advertising_channel_type = PERFORMANCE_MAX AND metrics.all_conversions > 0"),
-    ifPossible(`SELECT search_term_view.search_term, metrics.cost_micros FROM search_term_view WHERE ${week} AND metrics.all_conversions = 0 ORDER BY metrics.cost_micros DESC`, 200),
   ]);
 
   const campaigns = new Map<string, Campaign>();
@@ -103,15 +101,6 @@ export async function readWeek(ads: GoogleAds, account: Account, { cid, login, l
   }
   inquiries.sort((a, b) => a.day.localeCompare(b.day));
 
-  const others = new Map<string, number>();
-  for (const row of converted) {
-    const rest = (row["metrics.all_conversions"] ?? 0) - leadsIn(row, leads);
-    if (rest > 0.005) others.set(row["segments.conversion_action_name"], (others.get(row["segments.conversion_action_name"]) ?? 0) + rest);
-  }
-  const wasted = new Map<string, number>();
-  for (const row of expensive) wasted.set(row["search_term_view.search_term"], (wasted.get(row["search_term_view.search_term"]) ?? 0) + costOf(row));
-  for (const term of [...searchTerms, ...pmaxTerms]) wasted.delete(term["search_term_view.search_term"] ?? term["campaign_search_term_view.search_term"]);
-
   const all = [...campaigns.values()];
   return {
     account, cid, monday,
@@ -119,68 +108,31 @@ export async function readWeek(ads: GoogleAds, account: Account, { cid, login, l
     before: { cost: sum(all, (c) => c.costBefore), clicks: sum(costBefore, (r) => r["metrics.clicks"] ?? 0), leads: sum(all, (c) => c.leadsBefore) },
     campaigns: all.filter((c) => c.cost > 0 || c.leads > 0).sort((a, b) => b.leads - a.leads || b.cost - a.cost),
     inquiries,
-    others: [...others].map(([action, count]) => ({ action, count })).sort((a, b) => b.count - a.count),
-    wasted: [...wasted].map(([term, amount]) => ({ term, cost: amount })).sort((a, b) => b.cost - a.cost).slice(0, 3),
   };
 }
 
 // ---- weekly report ------------------------------------------------------------------------------------------------
 
-/** Only statements that follow from the numbers. Reasons and plans are for people. */
-function findings({ now, before, campaigns, wasted }: Week, { t, money, count, percent, quote }: Words): { good: string[]; open: string[] } {
-  const [good, open]: [string[], string[]] = [[], []];
-  const [each, eachBefore] = [per(now.cost, now.leads), per(before.cost, before.leads)];
-  const inquiries = (n: number) => `${count(n)} ${n === 1 ? t("inquiry", "Anfrage") : t("inquiries", "Anfragen")}`;
-  if (now.leads - before.leads >= 1) good.push(t(`${inquiries(now.leads - before.leads)} more than the week before.`, `${inquiries(now.leads - before.leads)} mehr als in der Vorwoche.`));
-  if (before.leads - now.leads >= 1) open.push(t(`${inquiries(before.leads - now.leads)} fewer than the week before.`, `${inquiries(before.leads - now.leads)} weniger als in der Vorwoche.`));
-  if (each && eachBefore && Math.abs(each / eachBefore - 1) >= 0.1) {
-    (each < eachBefore ? good : open).push(t(`An inquiry cost ${money(each)} instead of ${money(eachBefore)} (${percent(each, eachBefore)}).`,
-      `Eine Anfrage kostete ${money(each)} statt ${money(eachBefore)} (${percent(each, eachBefore)}).`));
-  }
-  const [best] = campaigns;
-  if (best?.leads >= 1 && campaigns.length > 1) {
-    good.push(t(`Most inquiries came from ${quote(best.name)}: ${count(best.leads)} for ${money(best.cost / best.leads)} each.`,
-      `Die meisten Anfragen brachte ${quote(best.name)}: ${count(best.leads)} für je ${money(best.cost / best.leads)}.`));
-  }
-  // Without inquiries only counts once a campaign had the money for one.
-  const enough = each ?? eachBefore ?? now.cost * 0.1;
-  for (const c of campaigns.filter((c) => c.leads < 0.005 && c.cost >= enough).sort((a, b) => b.cost - a.cost).slice(0, 3)) {
-    open.push(t(`${quote(c.name)} spent ${money(c.cost)} without an inquiry.`, `${quote(c.name)} hat ${money(c.cost)} ausgegeben, ohne Anfrage.`));
-  }
-  const terms = wasted.filter(({ cost }) => cost >= Math.max(1, enough * 0.2));
-  if (terms.length) {
-    const list = terms.map(({ term, cost }) => `${quote(term)} (${money(cost)})`).join(", ");
-    open.push(t(`Search terms with the highest cost and no conversion: ${list}.`, `Suchbegriffe mit den höchsten Kosten ohne Conversion: ${list}.`));
-  }
-  return { good, open };
-}
-
-export function weeklyReport(week: Week, { lang, searchTerms }: Pick<Subscription, "lang" | "searchTerms">): Content & { subject: string } {
+export function weeklyReport(week: Week, period: Period, { lang, searchTerms, outlook }: Pick<Subscription, "lang" | "searchTerms" | "outlook">): Content & { subject: string } {
   const w = words(lang, week.account.currency);
   const { t, money, count } = w;
   const { now, before, account, monday } = week;
   const sunday = addDays(monday, 6);
-  const { good, open } = findings(week, w);
   const shownInquiries = week.inquiries.slice(0, MAX_ROWS);
   const more = week.inquiries.length - shownInquiries.length;
   const times = (n: number) => (Math.abs(n - 1) < 0.005 ? "" : `${count(n)} × `);
 
   const blocks: Block[] = [
-    figures(w, now, before, { to: t("on the week before", "zur Vorwoche"), nothing: t("Nothing the week before", "Vorwoche: keine") }),
+    figures(w, now, before, { to: t("on the week before", "zur Vorwoche"), name: t("Week before", "Vorwoche") }),
     ...campaignTable(w, week.campaigns, t("No campaign was active this week.", "In dieser Woche war keine Kampagne aktiv.")),
   ];
-  if (good.length) blocks.push({ type: "heading", text: t("What went well", "Was gut lief") }, { type: "list", tone: "good", items: good });
-  if (open.length) blocks.push({ type: "heading", text: t("What needs attention", "Was Aufmerksamkeit braucht") }, { type: "list", tone: "bad", items: open });
   blocks.push({ type: "heading", text: t("All inquiries", "Alle Anfragen") }, {
     type: "table", left: [1, 2], head: [t("Day", "Tag"), t("Inquiry", "Anfrage"), ...(searchTerms ? [t("Search term", "Suchbegriff")] : [])],
     rows: shownInquiries.map((i): Cell[] => [{ text: w.shortDay(i.day) }, { text: times(i.count) + i.action, small: i.campaign },
       ...(searchTerms ? [i.term ? { text: i.term, small: i.keyword ? `Keyword: ${i.keyword}` : undefined } : { text: t("not shown by Google", "von Google nicht genannt"), tone: "muted" as const }] : [])]),
     empty: t("No inquiries this week.", "In dieser Woche kamen keine Anfragen.") });
   if (more > 0) blocks.push({ type: "text", muted: true, text: t(`And ${more} more.`, `Und ${more} weitere.`) });
-  if (week.others.length) {
-    blocks.push({ type: "heading", text: t("Do not count as inquiries", "Zählen nicht als Anfrage") },
-      { type: "table", head: [t("Action", "Aktion"), t("Count", "Anzahl")], rows: week.others.map(({ action, count: n }) => [{ text: action }, { text: count(n) }]) });
-  }
+  blocks.push(...changesAndOutlook(period, w, { searchTerms, outlook }).blocks);
   blocks.push({ type: "text", muted: true, text: t("Google often adds inquiries days later, to the day of the click. The numbers can still rise a little.",
     "Google trägt Anfragen oft erst Tage später nach, beim Tag des Klicks. Die Zahlen können also noch etwas steigen.") });
 
@@ -355,9 +307,9 @@ export class Emails {
       }
     }
     if (wishes.sendNow) {
-      const week = await readWeek(ads, account, sub, lastWeek);
+      const content = await this.#week(ads, account, sub, lastWeek, day);
       for (const reader of readers) {
-        if (!(await this.#deliver(reader, weeklyReport(week, reader)))) throw new AdsError(failed);
+        if (!(await this.#deliver(reader, content))) throw new AdsError(failed);
         sent.push(`The report for the week from ${lastWeek} is on its way to ${reader.email}.`);
       }
     }
@@ -369,6 +321,10 @@ export class Emails {
       outlook: sub.outlook?.length ? sub.outlook : "suggested from the numbers",
       ...(sent.length ? { sent: sent.join(" ") } : {}),
     };
+  }
+
+  async #week(ads: GoogleAds, account: Account, sub: Subscription, monday: string, today: string) {
+    return weeklyReport(...(await Promise.all([readWeek(ads, account, sub, monday), readPeriod(ads, account, sub, [monday, addDays(monday, 6)], today, this.#store)])), sub);
   }
 
   async #month(ads: GoogleAds, account: Account, sub: Subscription, month: string, today: string) {
@@ -418,7 +374,7 @@ export class Emails {
     await this.#save(sub);
     let failed = false;
     if (reportDue) {
-      if (await this.#deliver(sub, weeklyReport(await readWeek(ads, account, sub, week), sub))) await this.#save(Object.assign(sub, { lastWeek: week }));
+      if (await this.#deliver(sub, await this.#week(ads, account, sub, week, day))) await this.#save(Object.assign(sub, { lastWeek: week, outlook: undefined }));
       else failed = true;
     }
     if (monthDue) {
