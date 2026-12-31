@@ -1,16 +1,16 @@
 // Copyright (C) 2026 Tobias Leingruber
 // SPDX-License-Identifier: AGPL-3.0-only
-// Monthly report, made to be forwarded to a client: what was changed (changes.ts), and what the numbers did before and after.
+// Monthly report, made to be forwarded to a client: the numbers, the three most important changes (changes.ts), and what comes next.
 //
-// It claims no more than the numbers show. Per campaign, whole weeks before the first change are compared with equally many at
-// the end of the month. Whether a difference is more than chance is tested, and even then the report does not call it the cause.
+// It claims no more than the numbers show. An effect of a change is only named if it is clear: per campaign, whole weeks before the first change are compared with equally many at
+// the end of the month, and the difference has to be more than chance. Even then the report does not call it the cause.
 
 import { AdsError, type GoogleAds } from "./ads.ts";
 import { type Change, daysOf, describeChanges, EVENT_FIELDS, fromEvent, fromLog, settle, withoutOurs } from "./changes.ts";
 import { formatId } from "./config.ts";
 import type { Subscription } from "./emails.ts";
 import type { Row } from "./format.ts";
-import type { Block, Content, Tone } from "./mail.ts";
+import type { Block, Content } from "./mail.ts";
 import { type Account, addDays, between, campaignTable, costOf, figures, footer, leadsIn, sum, type Totals, type Words, words } from "./report-parts.ts";
 import type { Store } from "./store.ts";
 
@@ -20,7 +20,8 @@ const MAX_EVENTS = 5000;
 const MAX_WEEKS = 4;
 /** Fewer inquiries before and after together say nothing */
 const MIN_LEADS = 10;
-const MAX_CARDS = 15;
+const MAX_CHANGES = 3;
+const MAX_NEXT = 4;
 
 export const isMonth = (month: string): boolean => /^20\d\d-(0[1-9]|1[0-2])$/.test(month);
 /** day or month -> the month before, YYYY-MM */
@@ -28,8 +29,6 @@ export const monthBefore = (day: string): string => addDays(`${day.slice(0, 7)}-
 const lastDayOf = (month: string): string => addDays(`${addDays(`${month}-01`, 31).slice(0, 7)}-01`, -1);
 const max = (a: string, b: string) => (a > b ? a : b);
 const min = (a: string, b: string) => (a < b ? a : b);
-/** Changes in the last days of a month had no full week yet. They come again in the next report. */
-const lateFrom = (month: string): string => addDays(`${month}-01`, -7);
 
 // ---- reading ---------------------------------------------------------------------------------------------------
 
@@ -49,7 +48,7 @@ async function events(ads: GoogleAds, { cid, login }: Reader, from: string, to: 
 
 /** Google's change history up to yesterday, to be kept for the report of this month */
 export async function historyFrom(ads: GoogleAds, reader: Reader, month: string, today: string): Promise<History | null> {
-  const [from, to] = [max(lateFrom(month), addDays(today, -HISTORY_DAYS)), addDays(today, -1)];
+  const [from, to] = [max(`${month}-01`, addDays(today, -HISTORY_DAYS)), addDays(today, -1)];
   const changes = await events(ads, reader, from, to);
   return changes && { month, from, to, changes };
 }
@@ -61,18 +60,18 @@ export interface Month {
   campaigns: Campaign[];
   /** By campaign ID. null: several campaigns, or the whole account */
   changes: Map<string | null, Change[]>;
-  /** Changes from the end of the month before that could not be judged then */
-  late: Map<string | null, Change[]>;
-  undone: number;
-  /** Changes made outside ads-pilot are only known from this day on. null: not known at all */
-  historyFrom: string | null;
+  /** For the outlook. IDs of campaigns that are switched on now */
+  running: Set<string>;
+  /** Share of possible impressions missed: too little budget, or too low a rank */
+  missed: Map<string, { budget: number; rank: number }>;
+  wasted: { term: string; cost: number }[];
 }
 
 export async function readMonth(ads: GoogleAds, account: Account, reader: Reader, month: string, today: string, log: Pick<Store, "since">, kept: History | null): Promise<Month> {
   const { cid, login, leads } = reader;
   const first = `${month}-01`;
   const last = min(lastDayOf(month), addDays(today, -1));
-  const start = min(`${monthBefore(month)}-01`, addDays(lateFrom(month), -7 * MAX_WEEKS));
+  const start = min(`${monthBefore(month)}-01`, addDays(first, -7 * MAX_WEEKS));
   const search = async (query: string) => {
     const [rows, cut] = await ads.search(cid, query, login, 50_000);
     if (cut) throw new AdsError("This account has too many campaigns for a monthly report.");
@@ -80,12 +79,17 @@ export async function readMonth(ads: GoogleAds, account: Account, reader: Reader
   };
   const oldest = addDays(today, -HISTORY_DAYS);
   const useful = kept?.month === month ? kept : null;
-  const missingFrom = max(useful ? addDays(useful.to, 1) : lateFrom(month), oldest);
-  const [costs, converted, recent, entries] = await Promise.all([
+  const missingFrom = max(useful ? addDays(useful.to, 1) : first, oldest);
+  // Google does not offer these in every account. The report works without them.
+  const ifPossible = (query: string, maxRows: number) => ads.search(cid, query, login, maxRows).then(([rows]) => rows).catch((error) => { if (error instanceof AdsError) return []; throw error; });
+  const [costs, converted, recent, entries, shares, expensive, worked] = await Promise.all([
     search(`SELECT segments.date, campaign.id, campaign.name, metrics.cost_micros, metrics.clicks FROM campaign WHERE ${between(start, last)} AND metrics.impressions > 0`),
     search(`SELECT segments.date, segments.conversion_action_name, campaign.id, campaign.name, metrics.conversions, metrics.all_conversions FROM campaign WHERE ${between(start, last)} AND metrics.all_conversions > 0`),
     missingFrom <= last ? events(ads, reader, missingFrom, last) : [],
-    log.since(addDays(lateFrom(month), -1)),
+    log.since(addDays(first, -1)),
+    ifPossible(`SELECT campaign.id, metrics.search_budget_lost_impression_share, metrics.search_rank_lost_impression_share FROM campaign WHERE ${between(first, last)} AND metrics.impressions > 0`, 5000),
+    ifPossible(`SELECT search_term_view.search_term, metrics.cost_micros FROM search_term_view WHERE ${between(first, last)} AND metrics.all_conversions = 0 ORDER BY metrics.cost_micros DESC`, 500),
+    ifPossible(`SELECT search_term_view.search_term FROM search_term_view WHERE ${between(first, last)} AND metrics.all_conversions > 0`, 5000),
   ]);
 
   const campaigns = new Map<string, Campaign>();
@@ -103,7 +107,7 @@ export async function readMonth(ads: GoogleAds, account: Account, reader: Reader
   const clock = new Intl.DateTimeFormat("sv-SE", { timeZone: account.timeZone, dateStyle: "short", timeStyle: "medium" }); // 2026-12-15 20:44:32
   const ours = entries.filter((entry) => entry.customer_id === formatId(cid)).flatMap((entry) => fromLog(entry, (time) => clock.format(time)) ?? []);
   const theirs = withoutOurs([...(useful?.changes ?? []), ...(recent ?? [])], ours);
-  const all = [...ours, ...theirs].filter(({ at }) => at.slice(0, 10) >= lateFrom(month) && at.slice(0, 10) <= last);
+  const all = [...ours, ...theirs].filter(({ at }) => at.slice(0, 10) >= first && at.slice(0, 10) <= last);
 
   // Changes in ad groups: which campaign is it? And campaigns that never ran have no numbers, but a name.
   const adGroups = [...new Set(all.flatMap(({ place }) => (place && "adGroup" in place ? place.adGroup : [])))];
@@ -111,11 +115,11 @@ export async function readMonth(ads: GoogleAds, account: Account, reader: Reader
   for (let i = 0; i < adGroups.length; i += 500) {
     for (const row of await search(`SELECT ad_group.id, campaign.id FROM ad_group WHERE ad_group.id IN (${adGroups.slice(i, i + 500).join(", ")})`)) parents.set(String(row["ad_group.id"]), String(row["campaign.id"]));
   }
-  if (all.some(({ place }) => place)) {
-    for (const row of await search("SELECT campaign.id, campaign.name FROM campaign")) {
-      const id = String(row["campaign.id"]);
-      if (!campaigns.has(id)) campaigns.set(id, { id, name: row["campaign.name"], days: new Map() });
-    }
+  const running = new Set<string>();
+  for (const row of await search("SELECT campaign.id, campaign.name, campaign.status FROM campaign")) {
+    const id = String(row["campaign.id"]);
+    if (row["campaign.status"] === "ENABLED") running.add(id);
+    if (!campaigns.has(id)) campaigns.set(id, { id, name: row["campaign.name"], days: new Map() });
   }
   const byName = new Map([...campaigns.values()].map(({ id, name }) => [name, id]));
   const campaignOf = ({ place }: Change): string | null => {
@@ -123,23 +127,18 @@ export async function readMonth(ads: GoogleAds, account: Account, reader: Reader
     return id && campaigns.has(id) ? id : null;
   };
 
-  let undone = 0;
-  const settled = (list: Change[]) => {
-    const groups = new Map<string | null, Change[]>();
-    for (const [id, group] of Map.groupBy(list, campaignOf)) {
-      const result = settle(group);
-      undone += result.undone;
-      if (result.left.length) groups.set(id, result.left);
-    }
-    return groups;
-  };
-  const late = settled(all.filter(({ at }) => at < first));
-  undone = 0; // those of the month before were in its report
-  const changes = settled(all.filter(({ at }) => at >= first));
+  const changes = new Map<string | null, Change[]>();
+  for (const [id, group] of Map.groupBy(all, campaignOf)) {
+    const { left } = settle(group);
+    if (left.length) changes.set(id, left);
+  }
+  const wasted = new Map<string, number>();
+  for (const row of expensive) wasted.set(row["search_term_view.search_term"], (wasted.get(row["search_term_view.search_term"]) ?? 0) + costOf(row));
+  for (const row of worked) wasted.delete(row["search_term_view.search_term"]);
   return {
-    account, cid, month, first, last, whole: last === lastDayOf(month), campaigns: [...campaigns.values()], changes, undone,
-    late: new Map([...late].filter(([id]) => id && !changes.has(id))),
-    historyFrom: recent ? (useful ? useful.from : missingFrom) : null,
+    account, cid, month, first, last, whole: last === lastDayOf(month), campaigns: [...campaigns.values()], changes, running,
+    missed: new Map(shares.map((row) => [String(row["campaign.id"]), { budget: row["metrics.search_budget_lost_impression_share"] ?? 0, rank: row["metrics.search_rank_lost_impression_share"] ?? 0 }])),
+    wasted: [...wasted].map(([term, cost]) => ({ term, cost })).sort((a, b) => b.cost - a.cost),
   };
 }
 
@@ -178,35 +177,85 @@ export function effectOf(days: Days, changed: string[], last: string, tracking: 
   return { kind, days: length, before, after, was, is, verdict, cheaper };
 }
 
-function effectText(effect: Effect, { t, money, count, range }: Words): { result: string; verdict?: string; tone?: Tone } {
-  const inquiries = (n: number) => `${count(n)} ${count(n) === "1" ? t("inquiry", "Anfrage") : t("inquiries", "Anfragen")}`;
-  if (effect.kind === "early") {
-    return { result: t("Less than a week has passed since the last change. That is too early to judge.", "Seit der letzten Änderung ist noch keine volle Woche vergangen. Für ein Urteil ist das zu früh.") };
+/** The most important changes of the month, at most three lines */
+export function topChanges({ campaigns, changes, last }: Month, w: Words): { lines: string[]; compared: boolean } {
+  const { t, count, quote } = w;
+  const byId = new Map(campaigns.map((campaign) => [campaign.id, campaign]));
+  const tracking = daysOf([...changes.values()].flat().filter(({ what }) => what === "conversion"));
+  const found: { line: string; weight: number; compared?: boolean }[] = [];
+  const onOff = new Map<string, string[]>();
+  for (const [id, list] of changes) {
+    const name = id ? quote(byId.get(id)!.name) : t("Several campaigns", "Mehrere Kampagnen");
+    const lines = describeChanges(list, w);
+    const effect = id ? effectOf(byId.get(id)!.days, daysOf(list), last, tracking) : null;
+    if (effect && effect.kind === "compared" && ["more", "fewer"].includes(effect.verdict)) {
+      const { was, is, days } = effect;
+      const then = t(`${count(is.leads)} instead of ${count(was.leads)} inquiries in ${days / 7} weeks`, `${count(is.leads)} statt ${count(was.leads)} Anfragen in ${days / 7} Wochen`);
+      found.push({ line: `${name}: ${lines.slice(0, 2).join(". ")}. ${t("Afterwards", "Danach")}: ${then}.`, weight: 1000 + Math.abs(is.leads - was.leads), compared: true });
+      continue;
+    }
+    // Campaigns switched on or off share one line.
+    const status = list.find(({ what }) => what === "campaign");
+    if (status) {
+      const [line] = describeChanges([status], w);
+      onOff.set(line, [...(onOff.get(line) ?? []), name]);
+      continue;
+    }
+    // Then by how much the change moves: a bid strategy, or the change of the budget. Lists of keywords by their length.
+    const budget = list.find(({ what }) => what === "budget") as { from: number; to: number } | undefined;
+    const weight = list.some(({ what }) => what === "strategy") ? 500 : budget?.from && budget.to ? 100 + Math.min(300, Math.abs(budget.to - budget.from)) : Math.min(99, list.length);
+    found.push({ line: `${name}: ${lines[0]}`, weight });
   }
-  const { kind, days, before, after, was, is, verdict, cheaper } = effect;
-  if (kind === "idle") return { result: t("No ads ran before or after.", "Weder davor noch danach liefen Anzeigen.") };
-  if (kind === "started") return { result: t(`Before, no ads ran here. ${range(...after)}: ${inquiries(is.leads)} for ${money(is.cost)}.`, `Davor liefen hier keine Anzeigen. ${range(...after)}: ${inquiries(is.leads)} für ${money(is.cost)}.`) };
-  if (kind === "stopped") return { result: t(`No cost any more. In the ${days} days before: ${inquiries(was.leads)} for ${money(was.cost)}.`, `Seitdem fallen keine Kosten mehr an. In den ${days} Tagen davor: ${inquiries(was.leads)} für ${money(was.cost)}.`) };
+  for (const [line, names] of onOff) {
+    const shown = names.slice(0, 3).join(", ") + (names.length > 3 ? t(` and ${names.length - 3} more`, ` und ${names.length - 3} weitere`) : "");
+    found.push({ line: `${line}: ${shown}`, weight: 700 + names.length });
+  }
+  const top = found.sort((a, b) => b.weight - a.weight).slice(0, MAX_CHANGES);
+  return { lines: top.map(({ line }) => line), compared: top.some(({ compared }) => compared) };
+}
 
-  const result = t(`${range(...after)}, compared with ${range(...before)}: ${count(is.leads)} instead of ${inquiries(was.leads)}, ${money(is.cost / days)} instead of ${money(was.cost / days)} per day.`,
-    `${range(...after)} im Vergleich zu ${range(...before)}: ${count(is.leads)} statt ${inquiries(was.leads)}, ${money(is.cost / days)} statt ${money(was.cost / days)} Kosten pro Tag.`);
-  if (verdict === "tracking") return { result, verdict: t("The counting of conversions was changed too, so the inquiries cannot be compared.", "Auch die Messung der Conversions wurde geändert. Die Anfragen sind deshalb nicht vergleichbar.") };
-  if (verdict === "unclear") return { result, verdict: t("Too few inquiries to see an effect.", "Zu wenige Anfragen, um eine Wirkung zu erkennen.") };
-  const each = cheaper === null ? "" : t(` One inquiry cost ${money(is.cost / is.leads)} instead of ${money(was.cost / was.leads)}.`, ` Eine Anfrage kostete ${money(is.cost / is.leads)} statt ${money(was.cost / was.leads)}.`);
-  const main = { more: t("Clearly more inquiries, beyond the usual ups and downs.", "Deutlich mehr Anfragen, über die üblichen Schwankungen hinaus."),
-    fewer: t("Clearly fewer inquiries, beyond the usual ups and downs.", "Deutlich weniger Anfragen, über die üblichen Schwankungen hinaus."),
-    same: t("The number of inquiries is within the usual ups and downs.", "Die Zahl der Anfragen liegt im Rahmen üblicher Schwankungen.") }[verdict];
-  // Colored only if both point the same way: more inquiries for a much higher price are not simply good.
-  const signs = [verdict === "more" ? 1 : verdict === "fewer" ? -1 : 0, cheaper === null ? 0 : cheaper ? 1 : -1];
-  return { result, verdict: main + each, tone: signs.includes(1) && signs.includes(-1) ? "muted" : signs.includes(1) ? "good" : signs.includes(-1) ? "bad" : "muted" };
+/** What comes next, as far as the account shows it: what is being tested, and where the numbers call for a look. */
+export function nextSteps({ campaigns, changes, running, missed, wasted, first, last }: Month, { t, money, count, quote, dayMonth, percentOf }: Words, searchTerms: boolean): string[] {
+  const list = campaigns.filter(({ id }) => running.has(id)).map(({ id, name, days }) => ({ id, name: quote(name), ...total(days, [first, last]), missed: missed.get(id) ?? { budget: 0, rank: 0 } }));
+  const all = campaigns.map(({ days }) => total(days, [first, last]));
+  const [cost, leads] = [sum(all, (c) => c.cost), sum(all, (c) => c.leads)];
+  const steps: string[] = [];
+
+  const started = list.filter(({ id }) => changes.get(id)?.some(({ what, to }) => what === "campaign" && to === "ENABLED"));
+  if (started.length) {
+    const since = started.flatMap(({ id }) => changes.get(id)!.filter(({ what }) => what === "campaign").map(({ at }) => at.slice(0, 10))).sort()[0];
+    const [n, spent] = [sum(started, (c) => c.leads), sum(started, (c) => c.cost)];
+    const names = started.slice(0, 3).map(({ name }) => name).join(", ") + (started.length > 3 ? t(` and ${started.length - 3} more`, ` und ${started.length - 3} weitere`) : "");
+    steps.push(t(`Being tested since ${dayMonth(since)}: ${names}. So far ${count(n)} ${count(n) === "1" ? "inquiry" : "inquiries"} for ${money(spent)}.`,
+      `Im Test seit dem ${dayMonth(since)}: ${names}. Bisher ${count(n)} ${count(n) === "1" ? "Anfrage" : "Anfragen"} für ${money(spent)}.`));
+  }
+  const old = list.filter((c) => !started.includes(c));
+  const [silent] = old.filter((c) => c.leads < 0.005 && leads > 0 && c.cost >= cost / leads).sort((a, b) => b.cost - a.cost);
+  if (silent) steps.push(t(`Rework ${silent.name}: ${money(silent.cost)} spent, no inquiry yet.`, `${silent.name} überarbeiten: ${money(silent.cost)} ausgegeben, noch keine Anfrage.`));
+  const [short] = old.filter((c) => c.leads >= 1 && c.missed.budget >= 0.1).sort((a, b) => b.missed.budget * b.leads - a.missed.budget * a.leads);
+  if (short) {
+    steps.push(t(`Check a higher budget for ${short.name}: ${percentOf(short.missed.budget)} of possible impressions were lost because of the budget.`,
+      `Mehr Budget für ${short.name} prüfen: ${percentOf(short.missed.budget)} der möglichen Einblendungen entfielen wegen des Budgets.`));
+  }
+  const [weak] = old.filter((c) => c !== silent && c.missed.rank >= 0.4).sort((a, b) => b.cost - a.cost);
+  if (weak) {
+    steps.push(t(`Improve ads and landing page of ${weak.name}: ${percentOf(weak.missed.rank)} of possible impressions were lost because of a low ad rank.`,
+      `Anzeigen und Zielseite von ${weak.name} verbessern: ${percentOf(weak.missed.rank)} der möglichen Einblendungen entfielen wegen eines zu niedrigen Anzeigenrangs.`));
+  }
+  const terms = wasted.filter((term) => term.cost >= Math.max(5, cost * 0.01)).slice(0, 2);
+  if (terms.length) {
+    const names = searchTerms ? terms.map(({ term, cost }) => `${quote(term)} (${money(cost)})`).join(", ") : "";
+    steps.push(t(`Check costly search terms without a conversion${names && `: ${names}`}.`, `Teure Suchbegriffe ohne Conversion prüfen${names && `: ${names}`}.`));
+  }
+  return steps.slice(0, MAX_NEXT);
 }
 
 // ---- the report ------------------------------------------------------------------------------------------------------------
 
-export function monthlyReport(data: Month, { lang, email }: Pick<Subscription, "lang" | "email">): Content & { subject: string } {
-  const { account, first, last, whole, campaigns, changes, late, undone } = data;
+export function monthlyReport(data: Month, { lang, email, searchTerms, outlook }: Pick<Subscription, "lang" | "email" | "searchTerms" | "outlook">): Content & { subject: string } {
+  const { account, first, last, whole, campaigns } = data;
   const w = words(lang, account.currency);
-  const { t, money, count, monthOf, dayMonth, fullDate } = w;
+  const { t, money, count, monthOf, fullDate } = w;
   const startBefore = `${monthBefore(first)}-01`;
   const before: Span = [startBefore, whole ? addDays(first, -1) : min(addDays(first, -1), addDays(startBefore, Number(last.slice(8)) - 1))];
   const all = campaigns.map(({ id, name, days }) => ({ id, name, ...total(days, [first, last]), before: total(days, before) }));
@@ -215,39 +264,16 @@ export function monthlyReport(data: Month, { lang, email }: Pick<Subscription, "
   const nothing = t(`${monthOf(startBefore)}: none`, `${monthOf(startBefore)}: keine`);
   const active = all.filter((c) => c.cost > 0 || c.leads > 0).sort((a, b) => b.leads - a.leads || b.cost - a.cost);
 
-  const byId = new Map(campaigns.map((campaign) => [campaign.id, campaign]));
-  const costNow = new Map(all.map(({ id, cost }) => [id, cost]));
-  const tracking = daysOf([...changes, ...late].flatMap(([, list]) => list.filter(({ what }) => what === "conversion")));
-  const card = ([id, list]: [string | null, Change[]]): Block => {
-    const days = daysOf(list);
-    return { type: "card", title: id ? byId.get(id)!.name : t("Several campaigns or the whole account", "Mehrere Kampagnen oder das ganze Konto"), small: w.range(days[0], days.at(-1)!),
-      items: describeChanges(list, w), ...(id ? effectText(effectOf(byId.get(id)!.days, days, last, tracking), w) : {}) };
-  };
-  const sorted = (groups: Map<string | null, Change[]>) => [...groups].sort(([a], [b]) => Number(!a) - Number(!b) || (costNow.get(b!) ?? 0) - (costNow.get(a!) ?? 0));
-  const cards = sorted(changes);
-
   const blocks: Block[] = [
     figures(w, now, then, { to: whole ? t(`on ${monthOf(startBefore)}`, "zum Vormonat") : t(`on the same days of ${monthOf(startBefore)}`, `zu den gleichen Tagen im ${monthOf(startBefore)}`), nothing }),
-    { type: "heading", text: t("What was changed, and what followed", "Was geändert wurde und was danach geschah") },
-    ...cards.slice(0, MAX_CARDS).map(card),
+    ...campaignTable(w, active, t("No campaign was active this month.", "In diesem Monat war keine Kampagne aktiv.")),
   ];
-  const note = (text: string) => blocks.push({ type: "text", muted: true, text });
-  if (!cards.length) blocks.push({ type: "text", text: t("No changes are known for this month.", "Für diesen Monat sind keine Änderungen bekannt.") });
-  if (cards.length > MAX_CARDS) note(t(`${cards.length - MAX_CARDS} more campaigns with changes are not listed.`, `${cards.length - MAX_CARDS} weitere Kampagnen mit Änderungen sind nicht aufgeführt.`));
-  if (undone) note(t("Changes that were taken back within the month are not listed.", "Änderungen, die im selben Monat zurückgenommen wurden, sind nicht aufgeführt."));
-  if (!data.historyFrom) {
-    note(t("Only changes made with Ads-Pilot are listed. Google's change history could not be read.", "Aufgeführt sind nur Änderungen über Ads-Pilot. Der Änderungsverlauf von Google war nicht lesbar."));
-  } else if (data.historyFrom > first) {
-    note(data.historyFrom > last ? t("Only changes made with Ads-Pilot are listed. Google shows others for 30 days only.", "Aufgeführt sind nur Änderungen über Ads-Pilot. Andere zeigt Google nur 30 Tage lang.")
-      : t(`Changes before ${dayMonth(data.historyFrom)} are only listed if they were made with Ads-Pilot. Google shows others for 30 days only.`,
-        `Änderungen vor dem ${dayMonth(data.historyFrom)} sind nur aufgeführt, wenn sie über Ads-Pilot liefen. Andere zeigt Google nur 30 Tage lang.`));
-  }
-  if (late.size) {
-    blocks.push({ type: "heading", text: t(`Still open from ${monthOf(startBefore)}`, `Noch offen aus dem ${monthOf(startBefore)}`) }, ...sorted(late).slice(0, MAX_CARDS).map(card));
-  }
-  blocks.push(...campaignTable(w, active, t("No campaign was active this month.", "In diesem Monat war keine Kampagne aktiv.")));
-  note(t("A comparison of before and after does not prove a cause: season, competitors and the website play a part too. Google often adds inquiries days later, to the day of the click, so the numbers can still rise a little.",
-    "Ein Vergleich von vorher und nachher beweist keine Ursache: Auch Saison, Wettbewerb und Website spielen mit. Google trägt Anfragen oft erst Tage später nach, beim Tag des Klicks. Die Zahlen können also noch etwas steigen."));
+  const top = topChanges(data, w);
+  if (top.lines.length) blocks.push({ type: "heading", text: t("Most important changes", "Wichtigste Änderungen") }, { type: "list", items: top.lines });
+  const next = outlook?.length ? outlook : nextSteps(data, w, searchTerms);
+  if (next.length) blocks.push({ type: "heading", text: t("What's next", "Wie es weitergeht") }, { type: "list", items: next });
+  blocks.push({ type: "text", muted: true, text: t("Google often adds inquiries days later, so the numbers can still rise a little.", "Google trägt Anfragen oft erst Tage später nach. Die Zahlen können also noch etwas steigen.") +
+    (top.compared ? t(" A comparison of before and after does not prove a cause.", " Ein Vergleich von vorher und nachher beweist keine Ursache.") : "") });
 
   const title = `${monthOf(first)} ${first.slice(0, 4)}`;
   return {
