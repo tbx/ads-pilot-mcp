@@ -89,6 +89,8 @@ test("the weekly report adds up, and lists every inquiry once", async () => {
     "„Kaffee fürs Büro“ überarbeiten: 165 € in 5 Wochen ausgegeben, keine Anfrage.", "„kaffeemaschine reparatur“ (31 €)"]) assert.ok(words.includes(part), `${part}
 ${words}`);
   assert.doesNotMatch(words, /Anfragen: 5 \([+-]|Newsletter|Wegbeschreibung/, "no percentages of a few inquiries, and only what counts");
+  assert.match(text, /Automatisch erstellt mit Ads-Pilot von Leingruber Consulting\.\n$/);
+  assert.deepEqual([...html.matchAll(/<a href="(.+?)"/g)].map(([, url]) => url), ["https://leingruber.com/ads-pilot/de/", "https://leingruberconsulting.com/de/"]);
   assert.ok(html.length < 100_000, "Gmail cuts longer emails off");
   assert.doesNotMatch(mail(weeklyReport(week, period, { ...SUB, lang: "en", searchTerms: false }), "weekly-report-en").text, /röstkaffee lieferant|Anfragen/);
 });

@@ -11,7 +11,7 @@ import { type Row, unique } from "./format.ts";
 import { type Block, type Cell, compose, type Content, type Lang, type Mail } from "./mail.ts";
 import { changesAndOutlook, historyFrom, type History, isMonth, monthBefore, monthlyReport, type Period, readMonth, readPeriod } from "./monthly.ts";
 import type { SignIn } from "./oauth.ts";
-import { type Account, addDays, between, campaignTable, costOf, figures, footer, leadsIn, localTime, mondayOf, readAccount, sum, type Totals,
+import { type Account, addDays, between, campaignTable, costOf, figures, leadsIn, localTime, mondayOf, readAccount, sum, type Totals,
   weekday, weekNumber, words } from "./report-parts.ts";
 import type { Store } from "./store.ts";
 
@@ -143,7 +143,7 @@ export function weeklyReport(week: Week, period: Period, { lang, searchTerms, ou
     subject: t(`Google Ads, week ${number}: ${account.name}`, `Google Ads KW ${number}: ${account.name}`),
     lang, kind: t(`Weekly report, week ${number}`, `Wochenbericht KW ${number}`), title: account.name,
     lead: t(`${from} to ${w.fullDate(sunday)}, Google Ads account ${formatId(week.cid)}`, `${from} bis ${w.fullDate(sunday)}, Google-Ads-Konto ${formatId(week.cid)}`),
-    preview: summary, blocks, footer: footer(t),
+    preview: summary, blocks,
   };
 }
 
@@ -216,7 +216,6 @@ export function warningEmail(account: Account, cid: string, day: string, warning
     preview: notices[0].text,
     blocks: [...notices.map((notice): Block => ({ type: "notice", tone: "bad", ...notice })),
       { type: "text", muted: true, text: t("Ads-Pilot has changed nothing.", "Ads-Pilot hat nichts geändert.") }],
-    footer: footer(t),
   };
 }
 
@@ -228,7 +227,6 @@ function signedOutEmail({ lang, cid }: Subscription): Content & { subject: strin
     preview: t("The Google sign-in is no longer valid.", "Die Google-Anmeldung gilt nicht mehr."),
     blocks: [{ type: "text", text: t(`Google no longer accepts the sign-in for account ${formatId(cid)}. Open Claude, disconnect the connector Ads-Pilot and connect it again. The emails then continue by themselves.`,
       `Google nimmt die Anmeldung für das Konto ${formatId(cid)} nicht mehr an. Bitte in Claude den Konnektor Ads-Pilot trennen und neu verbinden. Danach kommen die E-Mails von selbst wieder.`) }],
-    footer: footer(t),
   };
 }
 

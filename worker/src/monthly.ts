@@ -11,7 +11,7 @@ import { formatId } from "./config.ts";
 import type { Subscription } from "./emails.ts";
 import type { Row } from "./format.ts";
 import type { Block, Content } from "./mail.ts";
-import { type Account, addDays, between, campaignTable, costOf, figures, footer, leadsIn, sum, type Totals, type Words, words } from "./report-parts.ts";
+import { type Account, addDays, between, campaignTable, costOf, figures, leadsIn, sum, type Totals, type Words, words } from "./report-parts.ts";
 import type { Store } from "./store.ts";
 
 /** Google shows changes of the last 30 days only. One day less, because its days may start at another time than ours. */
@@ -299,6 +299,6 @@ export function monthlyReport(data: Month, { lang, searchTerms, outlook }: Pick<
     subject: `Google Ads ${title}: ${account.name}`, lang, kind: t(`Monthly report, ${title}`, `Monatsbericht ${title}`), title: account.name,
     lead: t(`${Number(first.slice(8))} to ${fullDate(last)}, Google Ads account ${formatId(data.cid)}`, `1. bis ${fullDate(last)}, Google-Ads-Konto ${formatId(data.cid)}`),
     preview: t(`${count(now.leads)} inquiries, ${money(now.cost)} cost`, `${count(now.leads)} ${count(now.leads) === "1" ? "Anfrage" : "Anfragen"}, ${money(now.cost)} Kosten`),
-    blocks, footer: footer(t),
+    blocks,
   };
 }
