@@ -11,7 +11,7 @@ import { type Row, unique } from "./format.ts";
 import { type Block, type Cell, compose, type Content, type Lang, type Mail } from "./mail.ts";
 import { changesAndOutlook, historyFrom, type History, isMonth, monthBefore, monthlyReport, type Period, readMonth, readPeriod } from "./monthly.ts";
 import type { SignIn } from "./oauth.ts";
-import { type Account, addDays, between, CALL, callNote, campaignTable, costOf, type Counting, figures, leadsIn, localTime, mondayOf, type OtherAction, otherActions, readAccount, readConversions, sum, type Totals,
+import { type Account, addDays, between, CALL, callNote, campaignTable, costOf, type Counting, figures, leadsIn, localTime, mondayOf, newsletter, type OtherAction, otherActions, readAccount, readConversions, sum, type Totals,
   weekday, weekNumber, words } from "./report-parts.ts";
 import type { Store } from "./store.ts";
 
@@ -124,8 +124,11 @@ export function weeklyReport(week: Week, period: Period, { lang, searchTerms, ou
   const more = week.inquiries.length - shownInquiries.length;
   const times = (n: number) => (Math.abs(n - 1) < 0.005 ? "" : `${count(n)} × `);
 
+  const [days, daysBefore]: [string, string][] = [[monday, sunday], [addDays(monday, -7), addDays(monday, -1)]];
+  const weekBefore = t("Week before", "Vorwoche");
+  const signUps = newsletter(w, week.others, days, daysBefore, weekBefore);
   const blocks: Block[] = [
-    figures(w, now, before, { to: t("on the week before", "zur Vorwoche"), name: t("Week before", "Vorwoche") }),
+    figures(w, now, before, { to: t("on the week before", "zur Vorwoche"), name: weekBefore }, signUps?.total),
     ...campaignTable(w, week.campaigns, t("No campaign was active this week.", "In dieser Woche war keine Kampagne aktiv.")),
   ];
   blocks.push({ type: "heading", text: t("All inquiries", "Alle Anfragen") }, {
@@ -134,7 +137,7 @@ export function weeklyReport(week: Week, period: Period, { lang, searchTerms, ou
       ...(searchTerms ? [i.term ? { text: i.term, small: i.keyword ? `Keyword: ${i.keyword}` : undefined } : { text: t("not shown by Google", "von Google nicht genannt"), tone: "muted" as const }] : [])]),
     empty: t("No inquiries this week.", "In dieser Woche kamen keine Anfragen.") });
   if (more > 0) blocks.push({ type: "text", muted: true, text: t(`And ${more} more.`, `Und ${more} weitere.`) });
-  blocks.push(...otherActions(w, week.others, [monday, sunday], [addDays(monday, -7), addDays(monday, -1)], t("Week before", "Vorwoche")));
+  blocks.push(...(signUps?.blocks ?? []), ...otherActions(w, week.others, days, daysBefore, weekBefore));
   blocks.push(...changesAndOutlook(period, w, { searchTerms, outlook }).blocks);
   blocks.push({ type: "text", muted: true, text: t("Google often adds inquiries days later, to the day of the click. The numbers can still rise a little.",
     "Google trägt Anfragen oft erst Tage später nach, beim Tag des Klicks. Die Zahlen können also noch etwas steigen.") + (week.inquiries.some(({ action }) => action === CALL) ? ` ${callNote(w)}` : "") });

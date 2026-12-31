@@ -88,7 +88,7 @@ export interface Counting {
   others?: string[];
 }
 /** kind: what Google itself counts in ads and in Google Maps, e.g. GET_DIRECTIONS */
-export interface OtherAction { day: string; action: string; kind: string | null; count: number }
+export interface OtherAction { day: string; campaign: string; action: string; kind: string | null; count: number }
 
 const CALL_CLICKS = "CALLS, CALL_TRACKING, MOBILE_CALL_TRACKING, LOCATION_FORMAT_CALL";
 
@@ -122,7 +122,7 @@ export async function readConversions(ads: GoogleAds, { cid, login, leads, calls
   return {
     rows: [...rest, ...[...found.values()].map(({ row, clicked, converted }): Row => ({ "segments.date": row["segments.date"], "campaign.id": row["campaign.id"], "campaign.name": row["campaign.name"],
       "segments.conversion_action_name": CALL, "metrics.all_conversions": Math.max(clicked, converted) }))],
-    others: rest.map((row) => ({ day: row["segments.date"], action: row["segments.conversion_action_name"], kind: kindOf(row), count: (row["metrics.all_conversions"] ?? 0) - leadsIn(row, leads) }))
+    others: rest.map((row) => ({ day: row["segments.date"], campaign: row["campaign.name"], action: row["segments.conversion_action_name"], kind: kindOf(row), count: (row["metrics.all_conversions"] ?? 0) - leadsIn(row, leads) }))
       .filter(({ action, kind, count }) => count > 0.005 && (others?.length ? others.includes(action) : kind !== "ENGAGEMENT" && kind !== "PAGE_VIEW")),
   };
 }
@@ -142,7 +142,7 @@ export const per = (cost: number, leads: number): number | null => (leads > 0 ? 
 const MIN_FOR_PERCENT = 10;
 
 /** The four numbers at the top. than: what they are compared with, e.g. "zur Vorwoche", and its name, e.g. "Vorwoche" */
-export function figures({ t, money, count, percent }: Words, now: Totals, before: Totals, than: { to: string; name: string }): Block {
+export function figures({ t, money, count, percent }: Words, now: Totals, before: Totals, than: { to: string; name: string }, signUps: { now: number; then: number } | null = null): Block {
   const plain = (value: string) => ({ change: `${than.name}: ${value}`, tone: "muted" as Tone });
   const change = (a: number, b: number, better: "up" | "down" | null): { change: string; than?: string; tone: Tone } => (b > 0 ? {
     change: percent(a, b), than: than.to, tone: !better || Math.abs(a / b - 1) < 0.05 ? "muted" : (a > b) === (better === "up") ? "good" : "bad",
@@ -154,6 +154,7 @@ export function figures({ t, money, count, percent }: Words, now: Totals, before
     { label: t("Cost per inquiry", "Kosten pro Anfrage"), value: each ? money(each) : "–", ...(!eachBefore ? {} : enough && each ? change(each, eachBefore, "down") : plain(money(eachBefore))) },
     { label: t("Cost", "Kosten"), value: money(now.cost), ...change(now.cost, before.cost, null) },
     { label: t("Clicks", "Klicks"), value: count(now.clicks), ...change(now.clicks, before.clicks, "up") },
+    ...(signUps ? [{ label: t("Newsletter sign-ups", "Newsletter-Anmeldungen"), value: count(signUps.now), ...plain(signUps.then ? count(signUps.then) : t("none", "keine")) }] : []),
   ] };
 }
 
@@ -169,19 +170,35 @@ export function campaignTable({ t, money, count }: Words, campaigns: ({ name: st
   ];
 }
 
+type Span = [from: string, to: string];
+const isNewsletter = ({ action }: OtherAction) => /newsletter/i.test(action);
+/** Sums per name, in the time of the report and in the time before */
+const perName = (others: OtherAction[], nameOf: (other: OtherAction) => string, [first, last]: Span, [from, to]: Span) =>
+  [...Map.groupBy(others, nameOf)].map(([name, list]) => ({
+    name, now: sum(list.filter(({ day }) => day >= first && day <= last), (o) => o.count), then: sum(list.filter(({ day }) => day >= from && day <= to), (o) => o.count),
+  })).filter(({ now, then }) => now > 0.005 || then > 0.005).sort((a, b) => b.now - a.now || b.then - a.then);
+
+/** Sign-ups for a newsletter: the total for the top of the report, and where they came from. null: there were none */
+export function newsletter({ t, count }: Words, others: OtherAction[], now: Span, before: Span, name: string): { total: { now: number; then: number }; blocks: Block[] } | null {
+  const campaigns = perName(others.filter(isNewsletter), ({ campaign }) => campaign, now, before);
+  if (!campaigns.length) return null;
+  return { total: { now: sum(campaigns, (c) => c.now), then: sum(campaigns, (c) => c.then) }, blocks: [
+    { type: "heading", text: t("Newsletter sign-ups", "Newsletter-Anmeldungen") },
+    { type: "table", head: [t("Campaign", "Kampagne"), t("Count", "Anzahl"), name], rows: campaigns.map((c) => [{ text: c.name }, { text: count(c.now) }, { text: count(c.then), tone: "muted" }]) },
+  ] };
+}
+
 /** Actions that matter but are no inquiry, against the time before */
-export function otherActions({ t, count }: Words, others: OtherAction[], [first, last]: [string, string], [from, to]: [string, string], before: string): Block[] {
+export function otherActions({ t, count }: Words, others: OtherAction[], now: Span, before: Span, name: string): Block[] {
   const names: Record<string, string> = {
     GET_DIRECTIONS: t("Directions in Google Maps", "Routen in Google Maps"), CONTACT: t("Calls from ads", "Anrufe über Anzeigen"),
     ENGAGEMENT: t("Other clicks in the Google Maps entry", "Andere Klicks im Google-Maps-Eintrag"), PAGE_VIEW: t("Website visits from Google Maps", "Website-Besuche über Google Maps"),
   };
-  const lines = [...Map.groupBy(others, ({ action, kind }) => names[kind ?? ""] ?? action)].map(([name, list]) => ({
-    name, now: sum(list.filter(({ day }) => day >= first && day <= last), (o) => o.count), then: sum(list.filter(({ day }) => day >= from && day <= to), (o) => o.count),
-  })).filter(({ now, then }) => now > 0.005 || then > 0.005).sort((a, b) => b.now - a.now || b.then - a.then);
+  const lines = perName(others.filter((other) => !isNewsletter(other)), ({ action, kind }) => names[kind ?? ""] ?? action, now, before);
   if (!lines.length) return [];
   return [{ type: "heading", text: t("Other actions", "Weitere Aktionen") },
     { type: "text", muted: true, text: t("They do not count as inquiries.", "Sie zählen nicht als Anfragen.") },
-    { type: "table", head: [t("Action", "Aktion"), t("Count", "Anzahl"), before], rows: lines.map(({ name, now, then }) => [{ text: name }, { text: count(now) }, { text: count(then), tone: "muted" }]) }];
+    { type: "table", head: [t("Action", "Aktion"), t("Count", "Anzahl"), name], rows: lines.map((line) => [{ text: line.name }, { text: count(line.now) }, { text: count(line.then), tone: "muted" }]) }];
 }
 
 export const callNote = ({ t }: Words) => t("A tap on the phone number in an ad counts as a call.", "Als Anruf zählt auch ein Tippen auf die Telefonnummer in der Anzeige.");
