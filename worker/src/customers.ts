@@ -4,7 +4,7 @@
 
 import type { Env } from "./index.ts";
 import { sha256 } from "./crypto.ts";
-import { adminPage, html, setupPage } from "./pages.ts";
+import { adminPage, html, plain, setupPage } from "./pages.ts";
 
 const NAME = /^[a-z][a-z0-9-]{1,30}[a-z0-9]$/;
 const EMAIL = /^[^\s@,*"<>]+@[^\s@,*"<>]+\.[^\s@,*"<>]+$/;
@@ -69,7 +69,7 @@ export async function admin(request: Request, env: Env, origin: string): Promise
 
 export async function setup(request: Request, env: Env, origin: string): Promise<Response> {
   const name = new URL(request.url).pathname.slice("/setup/".length);
-  if (!NAME.test(name) || !(await directoryOf(env).has(name))) return new Response("Not found\n", { status: 404 });
+  if (!NAME.test(name) || !(await directoryOf(env).has(name))) return plain(request, "missing");
   const url = `${origin}/c/${name}`;
   if (request.method === "GET") return html(setupPage(url));
   if (request.method !== "POST") return refuse("Nicht erlaubt.", 405);

@@ -87,8 +87,8 @@ export const per = (cost: number, leads: number): number | null => (leads > 0 ? 
 
 /** The four numbers at the top. than: what they are compared with, e.g. "zur Vorwoche", and what to say if there was nothing */
 export function figures({ t, money, count, percent }: Words, now: Totals, before: Totals, than: { to: string; nothing: string }): Block {
-  const change = (a: number, b: number, better: "up" | "down" | null): { change: string; tone: Tone } => ({
-    change: b > 0 ? `${percent(a, b)} ${than.to}` : than.nothing,
+  const change = (a: number, b: number, better: "up" | "down" | null): { change: string; than?: string; tone: Tone } => ({
+    ...(b > 0 ? { change: percent(a, b), than: than.to } : { change: than.nothing }),
     tone: !b || !better || Math.abs(a / b - 1) < 0.05 ? "muted" : (a > b) === (better === "up") ? "good" : "bad",
   });
   const [each, eachBefore] = [per(now.cost, now.leads), per(before.cost, before.leads)];
@@ -112,7 +112,8 @@ export function campaignTable({ t, money, count }: Words, campaigns: ({ name: st
   ];
 }
 
-export const footer = (t: Words["t"], email: string, monthly = false) => t(
-  `This email goes to ${email} because it was turned on in Ads-Pilot. To change or stop it, tell Claude, for example: "Turn off the ${monthly ? "monthly" : "weekly"} report for this account."`,
-  `Diese E-Mail geht an ${email}, weil sie in Ads-Pilot eingeschaltet wurde. Zum Ändern oder Abschalten genügt ein Satz an Claude, zum Beispiel: „Schalte den ${monthly ? "Monatsbericht" : "Wochenbericht"} für dieses Konto ab.“`);
+const OFF = { weekly: ["weekly report", "den Wochenbericht"], monthly: ["monthly report", "den Monatsbericht"], alerts: ["warnings", "die Warnungen"] };
+export const footer = (t: Words["t"], email: string, about: keyof typeof OFF = "weekly") => t(
+  `This email goes to ${email} because it was turned on in Ads-Pilot. To change or stop it, tell Claude, for example: "Turn off the ${OFF[about][0]} for this account."`,
+  `Diese E-Mail geht an ${email}, weil sie in Ads-Pilot eingeschaltet wurde. Zum Ändern oder Abschalten genügt ein Satz an Claude, zum Beispiel: „Schalte ${OFF[about][1]} für dieses Konto ab.“`);
 
