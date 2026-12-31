@@ -140,7 +140,7 @@ export class AdsPilot extends DurableObject<Env> {
     const settings = customer ? await this.#customerSettings() : {
       name: "server", clientId: this.env.GOOGLE_CLIENT_ID!, clientSecret: this.env.GOOGLE_CLIENT_SECRET!, salt: "server",
       users: (this.env.ALLOWED_USERS ?? "").toLowerCase().split(",").map((user) => user.trim()).filter(Boolean),
-      options: JSON.parse(this.env.SETTINGS || "{}"), operator: this.env.SIGNUP ? JSON.parse(this.env.SIGNUP).email : undefined,
+      options: JSON.parse(this.env.SETTINGS || "{}"),
     };
     return settings && Server.create({ ...settings, publicUrl, secret: this.env.ENCRYPTION_SECRET, ...(this.env.MAIL_URL && this.env.PUBLIC_URL ? { sendMail: (mail) => send(this.env, mail) } : {}) }, this.ctx.storage);
   }
