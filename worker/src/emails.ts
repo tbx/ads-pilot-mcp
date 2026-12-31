@@ -11,16 +11,14 @@ import { type Row, unique } from "./format.ts";
 import { type Block, type Cell, compose, type Content, type Lang, type Mail } from "./mail.ts";
 import { changesAndOutlook, historyFrom, type History, isMonth, monthBefore, monthlyReport, type Period, readMonth, readPeriod } from "./monthly.ts";
 import type { SignIn } from "./oauth.ts";
-import { type Account, addDays, between, campaignTable, costOf, figures, leadsIn, localTime, mondayOf, readAccount, sum, type Totals,
+import { type Account, addDays, between, CALL, callNote, campaignTable, costOf, type Counting, figures, leadsIn, localTime, mondayOf, type OtherAction, otherActions, readAccount, readConversions, sum, type Totals,
   weekday, weekNumber, words } from "./report-parts.ts";
 import type { Store } from "./store.ts";
 
 /** What one person wants to get about one account */
-export interface Subscription {
-  user: string; email: string; cid: string; login: string | null; lang: Lang;
+export interface Subscription extends Counting {
+  user: string; email: string; lang: Lang;
   weekly: boolean; alerts: boolean;
-  /** Names of the conversion actions that count as inquiries. Empty: the primary ones, as in Google Ads */
-  leads: string[];
   searchTerms: boolean;
   /** Every month. Missing in settings from before the monthly report */
   monthly?: boolean;
@@ -35,6 +33,8 @@ export interface Subscription {
   /** The person was told that their Google sign-in no longer works */
   signedOut?: boolean;
 }
+
+const isAutomatic = ({ weekly, monthly, alerts }: Subscription) => weekly || !!monthly || alerts;
 
 const REPORT_HOUR = 7;
 const ALERT_HOUR = 8;
@@ -52,26 +52,28 @@ interface Inquiry { day: string; action: string; campaign: string; count: number
 export interface Week {
   account: Account; cid: string; monday: string;
   now: Totals; before: Totals;
-  campaigns: Campaign[]; inquiries: Inquiry[];
+  campaigns: Campaign[]; inquiries: Inquiry[]; others: OtherAction[];
 }
 
 const CONVERSIONS = "segments.date, segments.conversion_action_name, campaign.id, campaign.name, metrics.conversions, metrics.all_conversions";
 
-export async function readWeek(ads: GoogleAds, account: Account, { cid, login, leads }: Pick<Subscription, "cid" | "login" | "leads">, monday: string): Promise<Week> {
+export async function readWeek(ads: GoogleAds, account: Account, reader: Counting, monday: string): Promise<Week> {
+  const { cid, login, leads } = reader;
   const sunday = addDays(monday, 6);
   const [week, weekBefore] = [between(monday, sunday), between(addDays(monday, -7), addDays(monday, -1))];
   const search = async (query: string, maxRows = 5000) => (await ads.search(cid, query, login, maxRows))[0];
   // Google does not offer these in every account. The report works without them.
   const ifPossible = (query: string, maxRows?: number) => search(query, maxRows).catch((error) => { if (error instanceof AdsError) return []; throw error; });
   const costs = (where: string) => search(`SELECT campaign.id, campaign.name, metrics.cost_micros, metrics.clicks FROM campaign WHERE ${where} AND metrics.impressions > 0`);
-  const conversions = (where: string) => search(`SELECT ${CONVERSIONS} FROM campaign WHERE ${where} AND metrics.all_conversions > 0`);
 
-  const [cost, costBefore, converted, convertedBefore, searchTerms, pmaxTerms] = await Promise.all([
-    costs(week), costs(weekBefore), conversions(week), conversions(weekBefore),
+  const [cost, costBefore, conversions, searchTerms, pmaxTerms] = await Promise.all([
+    costs(week), costs(weekBefore), readConversions(ads, reader, addDays(monday, -7), sunday),
     ifPossible(`SELECT ${CONVERSIONS}, segments.keyword.info.text, search_term_view.search_term FROM search_term_view WHERE ${week} AND metrics.all_conversions > 0`),
     ifPossible(`SELECT ${CONVERSIONS}, campaign_search_term_view.search_term FROM campaign_search_term_view WHERE ${week} ` +
       "AND campaign.advertising_channel_type = PERFORMANCE_MAX AND metrics.all_conversions > 0"),
   ]);
+
+  const [converted, convertedBefore] = [conversions.rows.filter((row) => row["segments.date"] >= monday), conversions.rows.filter((row) => row["segments.date"] < monday)];
 
   const campaigns = new Map<string, Campaign>();
   const campaign = (row: Row) => {
@@ -107,7 +109,7 @@ export async function readWeek(ads: GoogleAds, account: Account, { cid, login, l
     now: { cost: sum(all, (c) => c.cost), clicks: sum(all, (c) => c.clicks), leads: sum(all, (c) => c.leads) },
     before: { cost: sum(all, (c) => c.costBefore), clicks: sum(costBefore, (r) => r["metrics.clicks"] ?? 0), leads: sum(all, (c) => c.leadsBefore) },
     campaigns: all.filter((c) => c.cost > 0 || c.leads > 0).sort((a, b) => b.leads - a.leads || b.cost - a.cost),
-    inquiries,
+    inquiries, others: conversions.others,
   };
 }
 
@@ -128,13 +130,14 @@ export function weeklyReport(week: Week, period: Period, { lang, searchTerms, ou
   ];
   blocks.push({ type: "heading", text: t("All inquiries", "Alle Anfragen") }, {
     type: "table", left: [1, 2], head: [t("Day", "Tag"), t("Inquiry", "Anfrage"), ...(searchTerms ? [t("Search term", "Suchbegriff")] : [])],
-    rows: shownInquiries.map((i): Cell[] => [{ text: w.shortDay(i.day) }, { text: times(i.count) + i.action, small: i.campaign },
+    rows: shownInquiries.map((i): Cell[] => [{ text: w.shortDay(i.day) }, { text: times(i.count) + (i.action === CALL ? t("Call from the ad", "Anruf über Anzeige") : i.action), small: i.campaign },
       ...(searchTerms ? [i.term ? { text: i.term, small: i.keyword ? `Keyword: ${i.keyword}` : undefined } : { text: t("not shown by Google", "von Google nicht genannt"), tone: "muted" as const }] : [])]),
     empty: t("No inquiries this week.", "In dieser Woche kamen keine Anfragen.") });
   if (more > 0) blocks.push({ type: "text", muted: true, text: t(`And ${more} more.`, `Und ${more} weitere.`) });
+  blocks.push(...otherActions(w, week.others, [monday, sunday], [addDays(monday, -7), addDays(monday, -1)], t("Week before", "Vorwoche")));
   blocks.push(...changesAndOutlook(period, w, { searchTerms, outlook }).blocks);
   blocks.push({ type: "text", muted: true, text: t("Google often adds inquiries days later, to the day of the click. The numbers can still rise a little.",
-    "Google trägt Anfragen oft erst Tage später nach, beim Tag des Klicks. Die Zahlen können also noch etwas steigen.") });
+    "Google trägt Anfragen oft erst Tage später nach, beim Tag des Klicks. Die Zahlen können also noch etwas steigen.") + (week.inquiries.some(({ action }) => action === CALL) ? ` ${callNote(w)}` : "") });
 
   const number = weekNumber(monday);
   const from = w.monthOf(monday) !== w.monthOf(sunday) ? w.dayMonth(monday) : t(String(Number(monday.slice(8))), `${Number(monday.slice(8))}.`);
@@ -157,12 +160,13 @@ export type Warning =
 const QUIET_DAYS = { cost: 3, stopped: 3, leads: 7 };
 
 /** Compares yesterday (day) with the 4 weeks before. */
-export async function findWarnings(ads: GoogleAds, { cid, login, leads }: Pick<Subscription, "cid" | "login" | "leads">, day: string): Promise<Warning[]> {
+export async function findWarnings(ads: GoogleAds, reader: Counting, day: string): Promise<Warning[]> {
+  const { cid, login, leads } = reader;
   const search = async (query: string) => (await ads.search(cid, query, login, 10_000))[0];
   const start = addDays(day, -34); // 7 days, and the 28 before
-  const [costRows, leadRows] = await Promise.all([
+  const [costRows, { rows: leadRows }] = await Promise.all([
     search(`SELECT segments.date, metrics.cost_micros FROM customer WHERE ${between(start, day)}`),
-    search(`SELECT segments.date, segments.conversion_action_name, metrics.conversions, metrics.all_conversions FROM customer WHERE ${between(start, day)} AND metrics.all_conversions > 0`),
+    readConversions(ads, reader, start, day),
   ]);
   const costs = new Map(costRows.map((row) => [row["segments.date"] as string, costOf(row)]));
   const cost = (daysAgo: number) => costs.get(addDays(day, -daysAgo)) ?? 0;
@@ -232,7 +236,7 @@ function signedOutEmail({ lang, cid }: Subscription): Content & { subject: strin
 
 // ---- who gets what, and when --------------------------------------------------------------------------------------------
 
-export interface Wishes { weekly: boolean | null; monthly: boolean | null; sendMonth: string | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; searchTerms: boolean | null; sendNow: boolean; outlook: string[] | null; alsoTo: string | null }
+export interface Wishes { weekly: boolean | null; monthly: boolean | null; sendMonth: string | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; calls: boolean | null; others: string[] | null; searchTerms: boolean | null; sendNow: boolean; outlook: string[] | null; alsoTo: string | null }
 
 export class Emails {
   #store: Store;
@@ -263,14 +267,19 @@ export class Emails {
     const account = await readAccount(ads, cid, login);
     const sub: Subscription = {
       lang: "de", weekly: false, monthly: false, alerts: false, leads: [], searchTerms: true, ...known, ...person, cid, login,
-      ...Object.fromEntries(Object.entries({ weekly: wishes.weekly, monthly: wishes.monthly, alerts: wishes.alerts, lang: wishes.lang, searchTerms: wishes.searchTerms }).filter(([, value]) => value !== null)),
+      ...Object.fromEntries(Object.entries({ weekly: wishes.weekly, monthly: wishes.monthly, alerts: wishes.alerts, lang: wishes.lang, calls: wishes.calls, searchTerms: wishes.searchTerms }).filter(([, value]) => value !== null)),
     };
-    if (wishes.leads) {
+    if (wishes.leads || wishes.others) {
       const [actions] = await ads.search(cid, "SELECT conversion_action.name FROM conversion_action WHERE conversion_action.status = ENABLED", login, 1000);
-      const names = actions.map((row) => row["conversion_action.name"] as string);
-      const unknown = wishes.leads.filter((name) => !names.includes(name));
+      const names = actions.flatMap((row) => (row["conversion_action.name"] as string | undefined) ?? []);
+      // Google's own names have spaces that do not break. Nobody can type them.
+      const plain = (name: string) => name.replace(/\s+/g, " ").trim();
+      const real = (wished: string[]) => unique(wished.map((name) => names.find((known) => plain(known) === plain(name)) ?? name));
+      const [leads, others] = [real(wishes.leads ?? []), real(wishes.others ?? [])];
+      const unknown = [...leads, ...others].filter((name) => !names.includes(name));
       if (unknown.length) throw new Refused(`No active conversion action named: ${unknown.join(", ")}. Possible: ${names.join(", ")}.`);
-      sub.leads = unique(wishes.leads);
+      if (wishes.leads) sub.leads = leads;
+      if (wishes.others) sub.others = others;
     }
     if (wishes.outlook) {
       sub.outlook = wishes.outlook.map((point) => point.trim()).filter(Boolean);
@@ -291,8 +300,10 @@ export class Emails {
     if (also && !this.#signIn.isListed(also) && also !== this.#operator?.toLowerCase()) {
       throw new Refused("Reports only go to people who may use this server. For anyone else, forward the email.");
     }
-    if (sub.weekly || sub.monthly || sub.alerts) await this.#save(sub);
-    else this.#store.delete("email", `${sub.user}:${cid}`);
+    // What counts stays saved, even if nothing is sent by itself.
+    const keep = () => isAutomatic(sub) || sub.leads.length || sub.others?.length || sub.calls === false || sub.outlook?.length || !sub.searchTerms || sub.lang !== "de";
+    const save = async () => { if (keep()) await this.#save(sub); else this.#store.delete("email", `${sub.user}:${cid}`); };
+    await save();
     if (!sub.monthly) this.#store.delete("history", `${sub.user}:${cid}`);
 
     const sent: string[] = [];
@@ -311,11 +322,17 @@ export class Emails {
         sent.push(`The report for the week from ${lastWeek} is on its way to ${reader.email}.`);
       }
     }
+    // The outlook is for one report. Without automatic ones, that was this.
+    if (sent.length && !isAutomatic(sub) && sub.outlook) {
+      sub.outlook = undefined;
+      await save();
+    }
     return {
       account_name: account.name, goes_to: sub.email, weekly_report: sub.weekly ? `Mondays after ${REPORT_HOUR}:00 (${account.timeZone})` : false,
       monthly_report: sub.monthly ? `on day ${MONTH_DAY} of every month after ${REPORT_HOUR}:00 (${account.timeZone})` : false,
       warnings: sub.alerts ? `daily check after ${ALERT_HOUR}:00 (${account.timeZone}), an email only if something is unusual` : false,
-      language: sub.lang, counts_as_inquiry: sub.leads.length ? sub.leads : "primary conversion actions, as in the column Conversions", show_search_terms: sub.searchTerms,
+      language: sub.lang, counts_as_inquiry: sub.leads.length ? sub.leads : "primary conversion actions, as in the column Conversions", count_calls: sub.calls !== false,
+      other_actions: sub.others?.length ? sub.others : "all, except clicks around in the Google Maps entry", show_search_terms: sub.searchTerms,
       outlook: sub.outlook?.length ? sub.outlook : "suggested from the numbers",
       ...(sent.length ? { sent: sent.join(" ") } : {}),
     };
@@ -343,7 +360,7 @@ export class Emails {
   }
 
   async #sendFor(sub: Subscription, now: number): Promise<void> {
-    if (!this.#signIn.isListed(sub.email)) return;
+    if (!isAutomatic(sub) || !this.#signIn.isListed(sub.email)) return;
     const token = await this.#signIn.offlineToken(sub.user);
     if (!token) {
       if (!sub.signedOut && (await this.#deliver(sub, signedOutEmail(sub)))) await this.#save({ ...sub, signedOut: true });

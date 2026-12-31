@@ -112,6 +112,9 @@ test("a report goes to the signed-in person, an email can be collected once", as
   assert.equal((await (await worker.getWorker("ads-pilot")).scheduled({ cron: "5 * * * *" })).outcome, "ok");
   assert.equal(google.mails.length, 1, "nothing is due before the next day");
   assert.equal((await tool(access, "email_reports", { weekly_report: false, warnings: false })).weekly_report, false);
+  await tool(access, "email_reports", { count_calls: false, outlook: [] });
+  assert.equal((await tool(access, "email_reports")).count_calls, false, "what counts is remembered without automatic emails");
+  assert.equal((await tool(access, "email_reports", { count_calls: true })).count_calls, true);
   for (const [file, type] of [["logo.png", "image/png"], ["header.jpg", "image/jpeg"], ["archivo.woff2", "font/woff2"], ["archivo-bold.woff2", "font/woff2"]]) assert.equal((await call(`/mail/${file}`)).headers.get("content-type"), type);
 });
 
