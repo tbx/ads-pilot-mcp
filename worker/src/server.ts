@@ -27,6 +27,8 @@ export interface ServerSettings {
   salt: string;
   /** Sends an email. Missing: this server has no way to send any */
   sendMail?: (mail: Mail) => Promise<boolean>;
+  /** Address of the person who runs this server. Reports may go there too */
+  operator?: string;
 }
 
 export class Server {
@@ -52,7 +54,7 @@ export class Server {
     const store = new Store(storage, sealer);
     const { publicUrl, clientId, clientSecret, users } = settings;
     const signIn = new SignIn({ publicUrl, clientId, clientSecret, users, clientKey: await key("clients") }, store, new Sealer(await key("sign-in")));
-    const emails = settings.sendMail ? new Emails(store, signIn, new URL(publicUrl).origin, settings.sendMail) : null;
+    const emails = settings.sendMail ? new Emails(store, signIn, new URL(publicUrl).origin, settings.sendMail, undefined, settings.operator) : null;
     return new Server(profileFrom(settings.name, settings.options), store, signIn, await key("confirm"), emails, publicUrl);
   }
 
