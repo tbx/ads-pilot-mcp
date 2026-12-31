@@ -78,6 +78,7 @@ function account({ rows = EVENTS, broken = false }: { rows?: Row[]; broken?: boo
       const [, start, end] = />= '(.+?)' .*<= '(.+?)'/.exec(query)!;
       return [rows.filter((row) => row["change_event.change_date_time"] >= start && row["change_event.change_date_time"] <= `${end}.9`), false];
     }
+    if (query.includes("click_type") || query.includes("FROM conversion_action")) return [[], false];
     if (query.includes("FROM ad_group ")) return [[{ "ad_group.id": 77, "campaign.id": 1 }], false];
     if (query.includes("metrics.clicks")) return [daily((id, day) => ({ "metrics.cost_micros": onDay(id, day)[0] * 1e6, "metrics.clicks": Math.round(onDay(id, day)[0] / 1.4) })), false];
     if (query.includes("metrics.conversions")) return [daily((id, day) => ({ "segments.conversion_action_name": "Anfrage", "metrics.conversions": onDay(id, day)[1], "metrics.all_conversions": onDay(id, day)[1] })), false];
