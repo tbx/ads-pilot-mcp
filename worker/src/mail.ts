@@ -7,10 +7,10 @@
 // operator's website (MAIL_URL) a code. The script collects the email with it (GET /mail/next) and sends it. So the
 // script needs no password, and a stranger who calls it sends nothing.
 
-import { deriveSecret, randomCode, Sealer } from "./crypto.ts";
+import { deriveSecret, randomCode, Sealer, unbase64 } from "./crypto.ts";
 import { directoryOf } from "./customers.ts";
 import type { Env } from "./index.ts";
-import { FONT, LOGO } from "./mail-assets.ts";
+import { FONT, HEADER, LOGO } from "./mail-assets.ts";
 
 export type Lang = "de" | "en";
 
@@ -24,14 +24,15 @@ export interface Cell { text: string; tone?: Tone; small?: string }
 export type Block =
   | { type: "text"; text: string; muted?: boolean }
   | { type: "heading"; text: string }
-  | { type: "figures"; items: { label: string; value: string; change?: string; tone?: Tone }[] }
+  | { type: "figures"; items: { label: string; value: string; /** What the change is compared with */ than?: string; change?: string; tone?: Tone }[] }
   | { type: "notice"; title: string; text: string; tone: Tone }
   /** A framed part with its own small title, a list, and a conclusion below */
   | { type: "card"; title: string; small?: string; items: string[]; result?: string; verdict?: string; tone?: Tone }
   | { type: "rows"; items: [label: string, value: string][] }
   /** The first column is text, all others are aligned to the right unless listed in left */
   | { type: "table"; head: string[]; rows: Cell[][]; left?: number[]; empty?: string }
-  | { type: "list"; items: string[] }
+  /** good / bad: with a tick or an exclamation mark instead of dots */
+  | { type: "list"; items: string[]; tone?: "good" | "bad" }
   | { type: "button"; label: string; url: string };
 
 export interface Content {
@@ -51,8 +52,9 @@ export interface Content {
 
 // ---- design ----------------------------------------------------------------------------------------------
 
-const LIGHT = { bg: "#ffffff", soft: "#f5f5f3", fg: "#201e1d", muted: "#6b6866", line: "#e6e4e1", good: "#0f7a31", bad: "#c42d29" };
-const DARK: typeof LIGHT = { bg: "#101010", soft: "#1a1a1a", fg: "#f3f1ee", muted: "#a8a4a0", line: "#2a2a2a", good: "#3ecb6a", bad: "#ef7a6b" };
+// back: behind the email, bg: the email itself
+const LIGHT = { back: "#eeece9", bg: "#ffffff", soft: "#f5f4f1", fg: "#201e1d", muted: "#6b6866", line: "#e6e4e1", good: "#0f7a31", bad: "#c42d29" };
+const DARK: typeof LIGHT = { back: "#0a0a0a", bg: "#161616", soft: "#212121", fg: "#f3f1ee", muted: "#a8a4a0", line: "#333333", good: "#3ecb6a", bad: "#ef7a6b" };
 const BRAND = "#12823a"; // white text on it is readable in both modes
 const BODY = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
 const DISPLAY = `'Archivo Condensed', 'Arial Narrow', ${BODY}`;
@@ -60,7 +62,7 @@ const DISPLAY = `'Archivo Condensed', 'Arial Narrow', ${BODY}`;
 // Light colors are written into every element, for programs that ignore <style>. Dark ones win where the device is dark.
 const color = (name: "fg" | "muted" | "good" | "bad") => `class="${name}" style="color:${LIGHT[name]};`;
 const dark = (before = "") => [
-  `${before}.bg{background:${DARK.bg} !important}`, `${before}.soft{background:${DARK.soft} !important}`,
+  `${before}.back{background:${DARK.back} !important}`, `${before}.bg{background:${DARK.bg} !important}`, `${before}.soft{background:${DARK.soft} !important}`,
   ...(["fg", "muted", "good", "bad"] as const).map((name) => `${before}.${name}{color:${DARK[name]} !important}`),
   `${before}.line{border-color:${DARK.line} !important}`,
 ].join("");
@@ -69,7 +71,7 @@ const style = (origin: string) => `
 :root{color-scheme:light dark;supported-color-schemes:light dark}
 @font-face{font-family:'Archivo Condensed';font-weight:800;src:url('${origin}/mail/archivo.woff2') format('woff2')}
 body{margin:0;padding:0;-webkit-text-size-adjust:100%}
-@media (max-width:480px){.pad{padding-left:20px !important;padding-right:20px !important}.title{font-size:32px !important}.value{font-size:26px !important}.cell{font-size:14px !important}}
+@media (max-width:480px){.pad{padding-left:20px !important;padding-right:20px !important}.around{padding:0 !important}.head,.head img{border-radius:0 !important}.title{font-size:34px !important}.value{font-size:30px !important}.tile{padding:14px 10px 16px 12px !important}.cell{font-size:14px !important}}
 @media (prefers-color-scheme:dark){${dark()}}
 ${dark("[data-ogsc] ")}`; // [data-ogsc]: Outlook in dark mode
 
@@ -79,28 +81,28 @@ const table = (content: string, more = "") => `<table role="presentation" width=
 function blockHtml(block: Block): string {
   switch (block.type) {
     case "text": return `<p ${color(block.muted ? "muted" : "fg")}margin:${block.muted ? "20px 0 0" : "16px 0"};font-size:${block.muted ? 14 : 16}px;line-height:1.55">${safe(block.text)}</p>`;
-    case "heading": return `<h2 ${color("fg")}margin:36px 0 12px;font-family:${DISPLAY};font-size:23px;font-weight:800;line-height:1.2">${safe(block.text)}</h2>`;
+    case "heading": return `<h2 ${color("fg")}margin:44px 0 14px;font-family:${DISPLAY};font-size:26px;font-weight:800;line-height:1.2">${safe(block.text)}</h2>`;
     case "figures": {
-      const cell = ({ label, value, change, tone }: (typeof block.items)[number]) => `<td class="soft" width="49%" valign="top" style="background:${LIGHT.soft};border-radius:4px;padding:16px 18px">
+      const cell = ({ label, value, change, than, tone }: (typeof block.items)[number]) => `<td class="soft tile" width="49%" valign="top" style="background:${LIGHT.soft};border-radius:4px;padding:18px 20px 20px">
 <div ${color("muted")}font-size:14px;line-height:1.4">${safe(label)}</div>
-<div class="fg value" style="color:${LIGHT.fg};font-family:${DISPLAY};font-size:30px;font-weight:800;line-height:1.25">${safe(value)}</div>
-${change ? `<div ${color(tone ?? "muted")}font-size:14px;line-height:1.4">${safe(change)}</div>` : ""}</td>`;
+<div class="fg value" style="color:${LIGHT.fg};font-family:${DISPLAY};font-size:38px;font-weight:800;line-height:1.2;letter-spacing:-0.01em">${safe(value)}</div>
+${change ? `<div ${color("muted")}font-size:14px;line-height:1.4"><span ${color(tone ?? "muted")}font-weight:${than ? 700 : 400};white-space:nowrap">${safe(change)}</span>${than ? ` ${safe(than)}` : ""}</div>` : ""}</td>`;
       const lines = [];
       for (let i = 0; i < block.items.length; i += 2) {
         const [left, right] = block.items.slice(i, i + 2);
         lines.push(`<tr>${cell(left)}<td width="2%" style="font-size:0">&nbsp;</td>${right ? cell(right) : "<td></td>"}</tr>`);
       }
-      return `<div style="margin:8px 0 0">${table(lines.join(`<tr><td colspan="3" height="8" style="font-size:0;line-height:8px">&nbsp;</td></tr>`))}</div>`;
+      return `<div style="margin:8px 0 0">${table(lines.join(`<tr><td colspan="3" height="8" style="font-size:0;line-height:8px">&nbsp;</td></tr>`), ` style="table-layout:fixed"`)}</div>`;
     }
-    case "notice": return `<div class="soft" style="background:${LIGHT.soft};border-left:4px solid ${block.tone === "bad" ? "#d2332f" : BRAND};border-radius:4px;padding:16px 18px;margin:0 0 12px">
-<div ${color("fg")}font-size:17px;font-weight:700;line-height:1.4">${safe(block.title)}</div>
+    case "notice": return `<div class="soft" style="background:${LIGHT.soft};border-left:4px solid ${block.tone === "bad" ? "#d2332f" : BRAND};border-radius:4px;padding:18px 20px;margin:0 0 12px">
+<div ${color("fg")}font-size:18px;font-weight:700;line-height:1.4">${safe(block.title)}</div>
 <div ${color("fg")}font-size:16px;line-height:1.5;margin-top:4px">${safe(block.text)}</div></div>`;
-    case "card": return `<div class="soft" style="background:${LIGHT.soft};border-radius:4px;padding:16px 18px;margin:0 0 12px">
-<div ${color("fg")}font-size:17px;font-weight:700;line-height:1.4">${safe(block.title)}</div>
+    case "card": return `<div class="soft" style="background:${LIGHT.soft};border-radius:4px;padding:18px 20px;margin:0 0 12px">
+<div ${color("fg")}font-size:18px;font-weight:700;line-height:1.4">${safe(block.title)}</div>
 ${block.small ? `<div ${color("muted")}font-size:14px;line-height:1.4">${safe(block.small)}</div>` : ""}
 <ul ${color("fg")}margin:10px 0 0;padding:0 0 0 18px;font-size:15px;line-height:1.45">${block.items.map((item) => `<li style="margin:0 0 4px;word-break:break-word">${safe(item)}</li>`).join("")}</ul>
 ${block.result ? `<div class="fg line" style="color:${LIGHT.fg};border-top:1px solid ${LIGHT.line};margin-top:12px;padding-top:12px;font-size:15px;line-height:1.5">${safe(block.result)}</div>` : ""}
-${block.verdict ? `<div ${color(block.tone ?? "muted")}font-size:15px;line-height:1.5;margin-top:4px">${safe(block.verdict)}</div>` : ""}</div>`;
+${block.verdict ? `<div ${color(block.tone ?? "muted")}font-size:15px;font-weight:${block.tone && block.tone !== "muted" ? 600 : 400};line-height:1.5;margin-top:6px">${safe(block.verdict)}</div>` : ""}</div>`;
     case "rows": return table(block.items.map(([label, value]) => `<tr>
 <td class="muted line" valign="top" style="color:${LIGHT.muted};border-top:1px solid ${LIGHT.line};padding:12px 16px 12px 0;font-size:14px;line-height:1.5;white-space:nowrap">${safe(label)}</td>
 <td class="fg line" width="100%" valign="top" style="color:${LIGHT.fg};border-top:1px solid ${LIGHT.line};padding:12px 0;font-size:16px;line-height:1.4;word-break:break-word">${safe(value)}</td></tr>`).join(""));
@@ -113,8 +115,14 @@ ${block.verdict ? `<div ${color(block.tone ?? "muted")}font-size:15px;line-heigh
       // A real table, so that screen readers can name the columns.
       return `<table width="100%" cellpadding="0" cellspacing="0" border="0"><tr>${head.join("")}</tr>${rows.join("")}</table>`;
     }
-    case "list": return `<ul ${color("fg")}margin:0 0 16px;padding:0 0 0 20px;font-size:16px;line-height:1.5">${block.items.map((item) => `<li style="margin:0 0 6px">${safe(item)}</li>`).join("")}</ul>`;
-    case "button": return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 8px"><tr><td style="background:${BRAND};border-radius:4px"><a href="${safe(block.url)}" style="display:inline-block;padding:14px 22px;color:#ffffff;font-size:16px;font-weight:600;line-height:1;text-decoration:none">${safe(block.label)}</a></td></tr></table>`;
+    case "list": if (block.tone) {
+      const [name, sign] = block.tone === "good" ? ["good", "\u2713"] as const : ["bad", "!"] as const;
+      return table(block.items.map((item) => `<tr>
+<td class="${name} line" width="28" valign="top" style="color:${LIGHT[name]};border-top:1px solid ${LIGHT.line};padding:12px 0;font-size:16px;font-weight:700;line-height:1.5">${sign}</td>
+<td class="fg line" valign="top" style="color:${LIGHT.fg};border-top:1px solid ${LIGHT.line};padding:12px 0;font-size:16px;line-height:1.5;word-break:break-word">${safe(item)}</td></tr>`).join(""));
+    }
+      return `<ul ${color("fg")}margin:0 0 16px;padding:0 0 0 20px;font-size:16px;line-height:1.5">${block.items.map((item) => `<li style="margin:0 0 6px">${safe(item)}</li>`).join("")}</ul>`;
+    case "button": return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 8px"><tr><td style="background:${BRAND};border-radius:4px"><a href="${safe(block.url)}" style="display:inline-block;padding:16px 26px;color:#ffffff;font-size:16px;font-weight:600;line-height:1;text-decoration:none">${safe(block.label)}</a></td></tr></table>`;
   }
 }
 
@@ -122,7 +130,7 @@ function blockText(block: Block): string {
   switch (block.type) {
     case "text": return block.text;
     case "heading": return `\n${block.text.toUpperCase()}`;
-    case "figures": return block.items.map(({ label, value, change }) => `${label}: ${value}${change ? ` (${change})` : ""}`).join("\n");
+    case "figures": return block.items.map(({ label, value, change, than }) => `${label}: ${value}${change ? ` (${[change, than].filter(Boolean).join(" ")})` : ""}`).join("\n");
     case "notice": return `! ${block.title}\n  ${block.text}`;
     case "card": return [`* ${block.title}${block.small ? ` (${block.small})` : ""}`, ...block.items.map((item) => `  - ${item}`),
       ...[block.result, block.verdict].filter(Boolean).map((text) => `  ${text}`)].join("\n");
@@ -133,28 +141,27 @@ function blockText(block: Block): string {
   }
 }
 
-/** origin: this server's address, where logo and font are */
+/** origin: this server's address, where photo and font are */
 export function compose(origin: string, content: Content): { html: string; text: string } {
   const { lang, kind, tone = "good", title, lead, preview, blocks, footer } = content;
   const html = `<!doctype html>
 <html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark">
 <title>${safe(title)}</title><style>${style(origin)}</style></head>
-<body class="bg" style="margin:0;padding:0;background:${LIGHT.bg}">
+<body class="back" style="margin:0;padding:0;background:${LIGHT.back}">
 <div style="display:none;max-height:0;overflow:hidden">${safe(preview)}</div>
-${table(`<tr><td align="center">
+${table(`<tr><td class="around" align="center" style="padding:32px 12px">
 <!--[if mso]><table role="presentation" width="600"><tr><td><![endif]-->
-${table(`<tr><td class="pad" style="padding:32px 28px 40px;font-family:${BODY}">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding-right:10px"><img src="${origin}/mail/logo.png" width="28" height="28" alt="" style="display:block"></td>
-<td ${color("fg")}font-size:17px;font-weight:700">ads-pilot</td></tr></table>
-<p ${color(tone)}margin:40px 0 8px;font-size:15px;font-weight:600;line-height:1.4">${safe(kind)}</p>
-<h1 class="fg title" style="color:${LIGHT.fg};margin:0 0 12px;font-family:${DISPLAY};font-size:38px;font-weight:800;line-height:1.08;letter-spacing:-0.01em">${safe(title)}</h1>
-${lead ? `<p ${color("muted")}margin:0 0 24px;font-size:17px;line-height:1.5">${safe(lead)}</p>` : ""}
+${table(`<tr><td class="head" style="background:#101010;border-radius:6px 6px 0 0"><img src="${origin}/mail/header.jpg" width="600" alt="ads-pilot" style="display:block;width:100%;height:auto;border-radius:6px 6px 0 0;color:#ffffff;font-family:${BODY};font-size:22px;font-weight:700;line-height:3"></td></tr>
+<tr><td class="pad bg" style="background:${LIGHT.bg};border-radius:0 0 6px 6px;padding:36px 36px 40px;font-family:${BODY}">
+<p ${color(tone)}margin:0 0 8px;font-size:15px;font-weight:600;line-height:1.4">${safe(kind)}</p>
+<h1 class="fg title" style="color:${LIGHT.fg};margin:0 0 12px;font-family:${DISPLAY};font-size:42px;font-weight:800;line-height:1.05;letter-spacing:-0.01em">${safe(title)}</h1>
+${lead ? `<p ${color("muted")}margin:0 0 28px;font-size:17px;line-height:1.5">${safe(lead)}</p>` : ""}
 ${blocks.map(blockHtml).join("\n")}
 <p class="muted line" style="color:${LIGHT.muted};border-top:1px solid ${LIGHT.line};margin:40px 0 0;padding:18px 0 0;font-size:13px;line-height:1.5">${safe(footer)}</p>
 </td></tr>`, ` style="max-width:600px"`)}
 <!--[if mso]></td></tr></table><![endif]-->
-</td></tr>`, ` class="bg" style="background:${LIGHT.bg}"`)}
+</td></tr>`, ` class="back" style="background:${LIGHT.back}"`)}
 </body></html>`;
   const text = [`${kind}: ${title}`, lead ?? "", "", ...blocks.map(blockText), "", "--", footer].join("\n").replace(/\n{3,}/g, "\n\n");
   return { html, text: `${text}\n` };
@@ -185,9 +192,10 @@ export const isMailPath = (path: string) => path.startsWith("/mail/");
 
 /** The script collects an email, and the email programs of the readers load logo and font. */
 export async function mailRoutes(request: Request, env: Env): Promise<Response> {
-  const file = (base64: string, type: string) => new Response(Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)), {
+  const file = (base64: string, type: string) => new Response(unbase64(base64), {
     headers: { "content-type": type, "cache-control": "public, max-age=31536000, immutable", "access-control-allow-origin": "*" } });
   switch (`${request.method} ${new URL(request.url).pathname}`) {
+    case "GET /mail/header.jpg": return file(HEADER, "image/jpeg");
     case "GET /mail/logo.png": return file(LOGO, "image/png");
     case "GET /mail/archivo.woff2": return file(FONT, "font/woff2");
     case "GET /mail/next": {

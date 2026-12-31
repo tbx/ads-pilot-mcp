@@ -107,7 +107,7 @@ test("a report goes to the signed-in person, an email can be collected once", as
   assert.equal((await (await worker.getWorker("ads-pilot")).scheduled({ cron: "5 * * * *" })).outcome, "ok");
   assert.equal(google.mails.length, 1, "nothing is due before the next day");
   assert.equal((await tool(access, "email_reports", { weekly_report: false, warnings: false })).weekly_report, false);
-  for (const [file, type] of [["logo.png", "image/png"], ["archivo.woff2", "font/woff2"]]) assert.equal((await call(`/mail/${file}`)).headers.get("content-type"), type);
+  for (const [file, type] of [["logo.png", "image/png"], ["header.jpg", "image/jpeg"], ["archivo.woff2", "font/woff2"]]) assert.equal((await call(`/mail/${file}`)).headers.get("content-type"), type);
 });
 
 // ---- images -------------------------------------------------------------------------------
@@ -544,6 +544,21 @@ test("a sign-up gives no access to the server", async () => {
   const start = await toGoogle();
   const back = await call(`/auth/callback?code=g1&state=${encodeURIComponent(start.google.searchParams.get("state")!)}`, { headers: { cookie: start.cookie } });
   assert.equal(back.status, 403);
+});
+
+test("people get a page in their language, programs a line of text", async () => {
+  const browser = (language: string) => ({ headers: { accept: "text/html,*/*;q=0.8", "accept-language": language } });
+  const german = await call("/nothing", browser("de-DE,de;q=0.9,en;q=0.8"));
+  assert.deepEqual([german.status, /Seite nicht gefunden/.test(await german.text())], [404, true]);
+  assert.match(await (await call("/nothing", browser("en-US,de;q=0.5"))).text(), /Page not found/);
+  assert.match(await (await call("/", browser("de"))).text(), /ads-pilot läuft[^]*href="\/signup"/);
+  assert.equal(await (await call("/")).text(), "ads-pilot is running.\n");
+  assert.equal((await call("/c/nobody/authorize", browser("de"))).status, 404);
+  assert.match(await (await call("/authorize")).text(), /Bitte in Claude starten/);
+  assert.match(await (await call("/authorize?client_id=x&redirect_uri=https%3A%2F%2Fevil.example")).text(), /gehört nicht zu Claude/);
+  const { headers } = await call("/signup");
+  assert.match(headers.get("content-security-policy")!, /font-src 'self'; img-src 'self'/);
+  for (const [file, type] of [["archivo.woff2", "font/woff2"], ["photo.webp", "image/webp"], ["logo.svg", "image/svg+xml"]]) assert.equal((await call(`/assets/${file}`)).headers.get("content-type"), type);
 });
 
 test("other addresses do not exist", async () => {

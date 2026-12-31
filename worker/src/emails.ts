@@ -167,8 +167,8 @@ export function weeklyReport(week: Week, { lang, searchTerms, email }: Pick<Subs
     figures(w, now, before, { to: t("on the week before", "zur Vorwoche"), nothing: t("Nothing the week before", "Vorwoche: keine") }),
     ...campaignTable(w, week.campaigns, t("No campaign was active this week.", "In dieser Woche war keine Kampagne aktiv.")),
   ];
-  if (good.length) blocks.push({ type: "heading", text: t("What went well", "Was gut lief") }, { type: "list", items: good });
-  if (open.length) blocks.push({ type: "heading", text: t("What needs attention", "Was Aufmerksamkeit braucht") }, { type: "list", items: open });
+  if (good.length) blocks.push({ type: "heading", text: t("What went well", "Was gut lief") }, { type: "list", tone: "good", items: good });
+  if (open.length) blocks.push({ type: "heading", text: t("What needs attention", "Was Aufmerksamkeit braucht") }, { type: "list", tone: "bad", items: open });
   blocks.push({ type: "heading", text: t("All inquiries", "Alle Anfragen") }, {
     type: "table", left: [1, 2], head: [t("Day", "Tag"), t("Inquiry", "Anfrage"), ...(searchTerms ? [t("Search term", "Suchbegriff")] : [])],
     rows: shownInquiries.map((i): Cell[] => [{ text: w.shortDay(i.day) }, { text: times(i.count) + i.action, small: i.campaign },
@@ -263,7 +263,7 @@ export function warningEmail(account: Account, cid: string, day: string, warning
     blocks: [...notices.map((notice): Block => ({ type: "notice", tone: "bad", ...notice })),
       { type: "text", text: t(`To find the reason, ask Claude, for example: "What changed in ${account.name} this week?"`, `Für die Ursache genügt eine Frage an Claude, zum Beispiel: „Was hat sich diese Woche bei ${account.name} verändert?“`) },
       { type: "text", muted: true, text: t("Ads-Pilot has changed nothing.", "Ads-Pilot hat nichts geändert.") }],
-    footer: footer(t, email),
+    footer: footer(t, email, "alerts"),
   };
 }
 

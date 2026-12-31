@@ -3,21 +3,22 @@
 // /upload: the person picks photos and a logo, mostly on a phone. The browser crops every photo to Google's formats and
 // makes it small (iPhone photos become JPEG on the way), so the server only passes finished images on.
 
-import { shell } from "./pages.ts";
+import { type Lang, shell } from "./pages.ts";
 
-export type Lang = "de" | "en";
+export type { Lang };
 
 const STYLE = `
-  .account { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 14px 18px; margin: 20px 0; } .account b { display: block; }
-  .pick { display: inline-flex; align-items: center; min-height: 44px; padding: 8px 18px; margin-top: 12px; border: 1px solid var(--line); border-radius: 4px; cursor: pointer; font-weight: 600; }
-  .pick input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; } .pick:focus-within { outline: 3px solid var(--brand); outline-offset: 2px; }
+  .account { color: var(--muted); background: var(--soft); border-left: 3px solid var(--good); border-radius: 4px; padding: 16px 20px; margin: 24px 0; } .account b { display: block; color: var(--fg); font-size: 19px; } .id { white-space: nowrap; }
+  .pick { display: flex; align-items: center; justify-content: center; min-height: 84px; padding: 16px; margin-top: 16px; border: 2px dashed var(--edge); border-radius: 4px; cursor: pointer; font-weight: 600; text-align: center; transition: background .15s, border-color .15s; } .pick:hover { border-color: var(--good); background: var(--soft); }
+  .pick::before { content: "+"; margin-right: 10px; color: var(--good); font-size: 24px; font-weight: 800; line-height: 1; }
+  .pick input { position: absolute; width: 1px; height: 1px; margin: 0; opacity: 0; } .pick:focus-within { outline: 3px solid var(--good); outline-offset: 2px; }
   .photo { position: relative; display: block; width: fit-content; max-width: 100%; margin: 0; padding: 0; border: 0; line-height: 0; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
   .photo img { display: block; max-width: 100%; max-height: 320px; border-radius: 4px; }
   .photo i { position: absolute; width: 28px; height: 28px; margin: -14px 0 0 -14px; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #0009, inset 0 0 0 2px #0006; pointer-events: none; }
   .crops { display: flex; align-items: flex-end; gap: 12px; margin: 14px 0 0; } .crops figure { margin: 0; min-width: 0; }
   .crops canvas { display: block; width: 100%; border-radius: 3px; } .crops figcaption { color: var(--muted); font-size: 13px; line-height: 1.3; margin-top: 6px; }
   .logo canvas { width: 128px; border-radius: 3px; display: block; }
-  #upload { margin-bottom: 14px; }
+  #upload { margin: 40px 0 14px; }
   progress { width: 100%; height: 10px; accent-color: var(--brand); margin-top: 16px; }
 `;
 
@@ -54,7 +55,7 @@ const TEXTS = {
 
 export const uploadPage = (lang: Lang) => (nonce: string) => {
   const t = TEXTS[lang];
-  return shell(nonce, t.title, `
+  return shell(nonce, { title: t.title, lang, style: STYLE, body: `
 <div id="form">
   <h1>${t.title}</h1>
   <p class="account" id="account" role="status">${t.loading}</p>
@@ -75,9 +76,9 @@ export const uploadPage = (lang: Lang) => (nonce: string) => {
 </div>
 <div id="done" hidden>
   <h1 tabindex="-1">${t.done}</h1>
-  <p>${t.back}</p>
+  <p class="lead">${t.back}</p>
   <button id="more">${t.more}</button>
-</div>`, `const T = ${JSON.stringify(t).replaceAll("<", "\\u003c")};${SCRIPT}`, lang, STYLE);
+</div>`, script: `const T = ${JSON.stringify(t).replaceAll("<", "\\u003c")};${SCRIPT}` });
 };
 
 // Width, height, smallest width and height of each format, in the order of T.formats
@@ -215,6 +216,6 @@ $("more").onclick = () => { $("done").hidden = true; $("form").hidden = false; }
   if (!code) { $("account").hidden = true; return fail(T.incomplete); }
   try {
     const { account, customer_id } = await send({});
-    $("account").replaceChildren(T.account, make("b", { textContent: account + " (" + customer_id + ")" })); $("content").hidden = false;
+    $("account").replaceChildren(T.account, make("b", {}, account + " ", make("span", { className: "id", textContent: "(" + customer_id + ")" }))); $("content").hidden = false;
   } catch (e) { $("account").hidden = true; fail(e.message); }
 })();`;
