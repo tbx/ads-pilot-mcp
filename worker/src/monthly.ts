@@ -231,28 +231,28 @@ export function nextSteps({ campaigns, changes, running, missed, wasted, first, 
   }
   const old = list.filter((c) => !started.includes(c));
   const [silent] = old.filter((c) => c.leads < 0.005 && leads > 0 && c.cost >= cost / leads).sort((a, b) => b.cost - a.cost);
-  if (silent) steps.push(t(`Rework ${silent.name}: ${money(silent.cost)} spent, no inquiry yet.`, `${silent.name} überarbeiten: ${money(silent.cost)} ausgegeben, noch keine Anfrage.`));
+  if (silent) steps.push(t(`Reworking ${silent.name}: ${money(silent.cost)} spent, no inquiry yet.`, `${silent.name} überarbeiten: ${money(silent.cost)} ausgegeben, noch keine Anfrage.`));
   const [short] = old.filter((c) => c.leads >= 1 && c.missed.budget >= 0.1).sort((a, b) => b.missed.budget * b.leads - a.missed.budget * a.leads);
   if (short) {
-    steps.push(t(`Check a higher budget for ${short.name}: ${percentOf(short.missed.budget)} of possible impressions were lost because of the budget.`,
+    steps.push(t(`Checking a higher budget for ${short.name}: ${percentOf(short.missed.budget)} of possible impressions were lost because of the budget.`,
       `Mehr Budget für ${short.name} prüfen: ${percentOf(short.missed.budget)} der möglichen Einblendungen entfielen wegen des Budgets.`));
   }
   const [weak] = old.filter((c) => c !== silent && c.missed.rank >= 0.4).sort((a, b) => b.cost - a.cost);
   if (weak) {
-    steps.push(t(`Improve ads and landing page of ${weak.name}: ${percentOf(weak.missed.rank)} of possible impressions were lost because of a low ad rank.`,
+    steps.push(t(`Improving ads and landing page of ${weak.name}: ${percentOf(weak.missed.rank)} of possible impressions were lost because of a low ad rank.`,
       `Anzeigen und Zielseite von ${weak.name} verbessern: ${percentOf(weak.missed.rank)} der möglichen Einblendungen entfielen wegen eines zu niedrigen Anzeigenrangs.`));
   }
   const terms = wasted.filter((term) => term.cost >= Math.max(5, cost * 0.01)).slice(0, 2);
   if (terms.length) {
     const names = searchTerms ? terms.map(({ term, cost }) => `${quote(term)} (${money(cost)})`).join(", ") : "";
-    steps.push(t(`Check costly search terms without a conversion${names && `: ${names}`}.`, `Teure Suchbegriffe ohne Conversion prüfen${names && `: ${names}`}.`));
+    steps.push(t(`Checking costly search terms without a conversion${names && `: ${names}`}.`, `Teure Suchbegriffe ohne Conversion prüfen${names && `: ${names}`}.`));
   }
   return steps.slice(0, MAX_NEXT);
 }
 
 // ---- the report ------------------------------------------------------------------------------------------------------------
 
-export function monthlyReport(data: Month, { lang, email, searchTerms, outlook }: Pick<Subscription, "lang" | "email" | "searchTerms" | "outlook">): Content & { subject: string } {
+export function monthlyReport(data: Month, { lang, searchTerms, outlook }: Pick<Subscription, "lang" | "searchTerms" | "outlook">): Content & { subject: string } {
   const { account, first, last, whole, campaigns } = data;
   const w = words(lang, account.currency);
   const { t, money, count, monthOf, fullDate } = w;
@@ -280,6 +280,6 @@ export function monthlyReport(data: Month, { lang, email, searchTerms, outlook }
     subject: `Google Ads ${title}: ${account.name}`, lang, kind: t(`Monthly report, ${title}`, `Monatsbericht ${title}`), title: account.name,
     lead: t(`${Number(first.slice(8))} to ${fullDate(last)}, Google Ads account ${formatId(data.cid)}`, `1. bis ${fullDate(last)}, Google-Ads-Konto ${formatId(data.cid)}`),
     preview: t(`${count(now.leads)} inquiries, ${money(now.cost)} cost`, `${count(now.leads)} ${count(now.leads) === "1" ? "Anfrage" : "Anfragen"}, ${money(now.cost)} Kosten`),
-    blocks, footer: footer(t, email, "monthly"),
+    blocks, footer: footer(t),
   };
 }

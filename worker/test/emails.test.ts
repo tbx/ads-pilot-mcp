@@ -58,6 +58,7 @@ function account({ days, broken }: { days?: Days; broken?: string } = {}): Googl
 const SUB: Subscription = { user: "u1", email: "me@example.com", cid: CID, login: null, lang: "de", weekly: true, alerts: true, leads: [], searchTerms: true };
 const mail = (content: Content & { subject: string }, name: string) => {
   const made = compose(ORIGIN, content);
+  assert.doesNotMatch(made.text + made.html, /Claude|@example/, "clients read this: no hints for the user");
   if (process.env.PREVIEW) writeFileSync(`${process.env.PREVIEW}/${name}.html`, made.html);
   return { subject: content.subject, ...made };
 };

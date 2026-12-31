@@ -155,7 +155,7 @@ function findings({ now, before, campaigns, wasted }: Week, { t, money, count, p
   return { good, open };
 }
 
-export function weeklyReport(week: Week, { lang, searchTerms, email }: Pick<Subscription, "lang" | "searchTerms" | "email">): Content & { subject: string } {
+export function weeklyReport(week: Week, { lang, searchTerms }: Pick<Subscription, "lang" | "searchTerms">): Content & { subject: string } {
   const w = words(lang, week.account.currency);
   const { t, money, count } = w;
   const { now, before, account, monday } = week;
@@ -191,7 +191,7 @@ export function weeklyReport(week: Week, { lang, searchTerms, email }: Pick<Subs
     subject: t(`Google Ads, week ${number}: ${account.name}`, `Google Ads KW ${number}: ${account.name}`),
     lang, kind: t(`Weekly report, week ${number}`, `Wochenbericht KW ${number}`), title: account.name,
     lead: t(`${from} to ${w.fullDate(sunday)}, Google Ads account ${formatId(week.cid)}`, `${from} bis ${w.fullDate(sunday)}, Google-Ads-Konto ${formatId(week.cid)}`),
-    preview: summary, blocks, footer: footer(t, email),
+    preview: summary, blocks, footer: footer(t),
   };
 }
 
@@ -238,7 +238,7 @@ export async function findWarnings(ads: GoogleAds, { cid, login, leads }: Pick<S
   return warnings;
 }
 
-export function warningEmail(account: Account, cid: string, day: string, warnings: Warning[], { lang, email }: Pick<Subscription, "lang" | "email">): Content & { subject: string } {
+export function warningEmail(account: Account, cid: string, day: string, warnings: Warning[], { lang }: Pick<Subscription, "lang">): Content & { subject: string } {
   const { t, money, count, percent, longDay, quote } = words(lang, account.currency);
   const notices = warnings.map((warning): { title: string; text: string } => {
     switch (warning.kind) {
@@ -263,13 +263,12 @@ export function warningEmail(account: Account, cid: string, day: string, warning
     lead: t(`Google Ads account ${formatId(cid)}, compared with the last 4 weeks`, `Google-Ads-Konto ${formatId(cid)}, verglichen mit den letzten 4 Wochen`),
     preview: notices[0].text,
     blocks: [...notices.map((notice): Block => ({ type: "notice", tone: "bad", ...notice })),
-      { type: "text", text: t(`To find the reason, ask Claude, for example: "What changed in ${account.name} this week?"`, `Für die Ursache genügt eine Frage an Claude, zum Beispiel: „Was hat sich diese Woche bei ${account.name} verändert?“`) },
       { type: "text", muted: true, text: t("Ads-Pilot has changed nothing.", "Ads-Pilot hat nichts geändert.") }],
-    footer: footer(t, email, "alerts"),
+    footer: footer(t),
   };
 }
 
-function signedOutEmail({ lang, email, cid }: Subscription): Content & { subject: string } {
+function signedOutEmail({ lang, cid }: Subscription): Content & { subject: string } {
   const { t } = words(lang, "EUR");
   const title = t("Please connect again", "Bitte neu verbinden");
   return {
@@ -277,7 +276,7 @@ function signedOutEmail({ lang, email, cid }: Subscription): Content & { subject
     preview: t("The Google sign-in is no longer valid.", "Die Google-Anmeldung gilt nicht mehr."),
     blocks: [{ type: "text", text: t(`Google no longer accepts the sign-in for account ${formatId(cid)}. Open Claude, disconnect the connector Ads-Pilot and connect it again. The emails then continue by themselves.`,
       `Google nimmt die Anmeldung für das Konto ${formatId(cid)} nicht mehr an. Bitte in Claude den Konnektor Ads-Pilot trennen und neu verbinden. Danach kommen die E-Mails von selbst wieder.`) }],
-    footer: footer(t, email),
+    footer: footer(t),
   };
 }
 
