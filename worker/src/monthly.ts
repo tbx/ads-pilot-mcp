@@ -54,9 +54,11 @@ export async function historyFrom(ads: GoogleAds, reader: Reader, month: string,
 }
 
 type Days = Map<string, Totals>;
+type Span = [from: string, to: string];
 interface Campaign { id: string; name: string; days: Days }
-export interface Month {
-  account: Account; cid: string; month: string; first: string; last: string; whole: boolean;
+/** What a report about some days needs, from the changes to the outlook */
+export interface Period {
+  account: Account; cid: string; first: string; last: string;
   campaigns: Campaign[];
   /** By campaign ID. null: several campaigns, or the whole account */
   changes: Map<string | null, Change[]>;
@@ -66,19 +68,26 @@ export interface Month {
   missed: Map<string, { budget: number; rank: number }>;
   wasted: { term: string; cost: number }[];
 }
+export interface Month extends Period { month: string; whole: boolean }
 
 export async function readMonth(ads: GoogleAds, account: Account, reader: Reader, month: string, today: string, log: Pick<Store, "since">, kept: History | null): Promise<Month> {
-  const { cid, login, leads } = reader;
   const first = `${month}-01`;
   const last = min(lastDayOf(month), addDays(today, -1));
   const start = min(`${monthBefore(month)}-01`, addDays(first, -7 * MAX_WEEKS));
+  const period = await readPeriod(ads, account, reader, [first, last], today, log, kept?.month === month ? kept : null, start);
+  return { ...period, month, whole: last === lastDayOf(month) };
+}
+
+/** start: first day with numbers, for the comparison with before */
+export async function readPeriod(ads: GoogleAds, account: Account, reader: Reader, [first, last]: Span, today: string, log: Pick<Store, "since">,
+  useful: History | null = null, start = addDays(first, -7 * MAX_WEEKS)): Promise<Period> {
+  const { cid, login, leads } = reader;
   const search = async (query: string) => {
     const [rows, cut] = await ads.search(cid, query, login, 50_000);
-    if (cut) throw new AdsError("This account has too many campaigns for a monthly report.");
+    if (cut) throw new AdsError("This account has too many campaigns for a report.");
     return rows;
   };
   const oldest = addDays(today, -HISTORY_DAYS);
-  const useful = kept?.month === month ? kept : null;
   const missingFrom = max(useful ? addDays(useful.to, 1) : first, oldest);
   // Google does not offer these in every account. The report works without them.
   const ifPossible = (query: string, maxRows: number) => ads.search(cid, query, login, maxRows).then(([rows]) => rows).catch((error) => { if (error instanceof AdsError) return []; throw error; });
@@ -136,7 +145,7 @@ export async function readMonth(ads: GoogleAds, account: Account, reader: Reader
   for (const row of expensive) wasted.set(row["search_term_view.search_term"], (wasted.get(row["search_term_view.search_term"]) ?? 0) + costOf(row));
   for (const row of worked) wasted.delete(row["search_term_view.search_term"]);
   return {
-    account, cid, month, first, last, whole: last === lastDayOf(month), campaigns: [...campaigns.values()], changes, running,
+    account, cid, first, last, campaigns: [...campaigns.values()], changes, running,
     missed: new Map(shares.map((row) => [String(row["campaign.id"]), { budget: row["metrics.search_budget_lost_impression_share"] ?? 0, rank: row["metrics.search_rank_lost_impression_share"] ?? 0 }])),
     wasted: [...wasted].map(([term, cost]) => ({ term, cost })).sort((a, b) => b.cost - a.cost),
   };
@@ -144,7 +153,6 @@ export async function readMonth(ads: GoogleAds, account: Account, reader: Reader
 
 // ---- before and after ---------------------------------------------------------------------------------------------------
 
-type Span = [from: string, to: string];
 function total(days: Days, [from, to]: Span): Totals {
   const list = [...days].filter(([day]) => day >= from && day <= to).map(([, totals]) => totals);
   return { cost: sum(list, (d) => d.cost), clicks: sum(list, (d) => d.clicks), leads: sum(list, (d) => d.leads) };
@@ -177,8 +185,8 @@ export function effectOf(days: Days, changed: string[], last: string, tracking: 
   return { kind, days: length, before, after, was, is, verdict, cheaper };
 }
 
-/** The most important changes of the month, at most three lines */
-export function topChanges({ campaigns, changes, last }: Month, w: Words): { lines: string[]; compared: boolean } {
+/** The most important changes, at most three lines */
+export function topChanges({ campaigns, changes, last }: Period, w: Words): { lines: string[]; compared: boolean } {
   const { t, count, quote } = w;
   const byId = new Map(campaigns.map((campaign) => [campaign.id, campaign]));
   const tracking = daysOf([...changes.values()].flat().filter(({ what }) => what === "conversion"));
@@ -215,10 +223,13 @@ export function topChanges({ campaigns, changes, last }: Month, w: Words): { lin
 }
 
 /** What comes next, as far as the account shows it: what is being tested, and where the numbers call for a look. */
-export function nextSteps({ campaigns, changes, running, missed, wasted, first, last }: Month, { t, money, count, quote, dayMonth, percentOf }: Words, searchTerms: boolean): string[] {
+export function nextSteps({ campaigns, changes, running, missed, wasted, first, last }: Period, { t, money, count, quote, dayMonth, percentOf }: Words, searchTerms: boolean): string[] {
   const list = campaigns.filter(({ id }) => running.has(id)).map(({ id, name, days }) => ({ id, name: quote(name), ...total(days, [first, last]), missed: missed.get(id) ?? { budget: 0, rank: 0 } }));
-  const all = campaigns.map(({ days }) => total(days, [first, last]));
-  const [cost, leads] = [sum(all, (c) => c.cost), sum(all, (c) => c.leads)];
+  const cost = sum(campaigns.map(({ days }) => total(days, [first, last])), (c) => c.cost);
+  // One week without an inquiry says little, so for a week the 4 before count too.
+  const isWeek = addDays(first, 6) === last;
+  const longer = new Map(campaigns.map(({ id, days }) => [id, total(days, [isWeek ? addDays(first, -7 * MAX_WEEKS) : first, last])]));
+  const each = sum([...longer.values()], (c) => c.cost) / sum([...longer.values()], (c) => c.leads);
   const steps: string[] = [];
 
   const started = list.filter(({ id }) => changes.get(id)?.some(({ what, to }) => what === "campaign" && to === "ENABLED"));
@@ -230,29 +241,40 @@ export function nextSteps({ campaigns, changes, running, missed, wasted, first, 
       `Im Test seit dem ${dayMonth(since)}: ${names}. Bisher ${count(n)} ${count(n) === "1" ? "Anfrage" : "Anfragen"} für ${money(spent)}.`));
   }
   const old = list.filter((c) => !started.includes(c));
-  const [silent] = old.filter((c) => c.leads < 0.005 && leads > 0 && c.cost >= cost / leads).sort((a, b) => b.cost - a.cost);
-  if (silent) steps.push(t(`Rework ${silent.name}: ${money(silent.cost)} spent, no inquiry yet.`, `${silent.name} überarbeiten: ${money(silent.cost)} ausgegeben, noch keine Anfrage.`));
+  const [silent] = old.map((c) => ({ ...c, ...longer.get(c.id)! })).filter((c) => c.leads < 0.005 && c.cost >= each).sort((a, b) => b.cost - a.cost);
+  if (silent) {
+    const weeks = isWeek ? t(` in ${MAX_WEEKS + 1} weeks`, ` in ${MAX_WEEKS + 1} Wochen`) : "";
+    steps.push(t(`Reworking ${silent.name}: ${money(silent.cost)} spent${weeks}, no inquiry.`, `${silent.name} überarbeiten: ${money(silent.cost)}${weeks} ausgegeben, keine Anfrage.`));
+  }
   const [short] = old.filter((c) => c.leads >= 1 && c.missed.budget >= 0.1).sort((a, b) => b.missed.budget * b.leads - a.missed.budget * a.leads);
   if (short) {
-    steps.push(t(`Check a higher budget for ${short.name}: ${percentOf(short.missed.budget)} of possible impressions were lost because of the budget.`,
+    steps.push(t(`Checking a higher budget for ${short.name}: ${percentOf(short.missed.budget)} of possible impressions were lost because of the budget.`,
       `Mehr Budget für ${short.name} prüfen: ${percentOf(short.missed.budget)} der möglichen Einblendungen entfielen wegen des Budgets.`));
   }
-  const [weak] = old.filter((c) => c !== silent && c.missed.rank >= 0.4).sort((a, b) => b.cost - a.cost);
+  const [weak] = old.filter((c) => c.id !== silent?.id && c.missed.rank >= 0.4).sort((a, b) => b.cost - a.cost);
   if (weak) {
-    steps.push(t(`Improve ads and landing page of ${weak.name}: ${percentOf(weak.missed.rank)} of possible impressions were lost because of a low ad rank.`,
+    steps.push(t(`Improving ads and landing page of ${weak.name}: ${percentOf(weak.missed.rank)} of possible impressions were lost because of a low ad rank.`,
       `Anzeigen und Zielseite von ${weak.name} verbessern: ${percentOf(weak.missed.rank)} der möglichen Einblendungen entfielen wegen eines zu niedrigen Anzeigenrangs.`));
   }
   const terms = wasted.filter((term) => term.cost >= Math.max(5, cost * 0.01)).slice(0, 2);
   if (terms.length) {
     const names = searchTerms ? terms.map(({ term, cost }) => `${quote(term)} (${money(cost)})`).join(", ") : "";
-    steps.push(t(`Check costly search terms without a conversion${names && `: ${names}`}.`, `Teure Suchbegriffe ohne Conversion prüfen${names && `: ${names}`}.`));
+    steps.push(t(`Checking costly search terms without a conversion${names && `: ${names}`}.`, `Teure Suchbegriffe ohne Conversion prüfen${names && `: ${names}`}.`));
   }
   return steps.slice(0, MAX_NEXT);
 }
 
+/** The last two parts of the weekly and the monthly report */
+export function changesAndOutlook(data: Period, w: Words, { searchTerms, outlook }: Pick<Subscription, "searchTerms" | "outlook">): { blocks: Block[]; compared: boolean } {
+  const { lines, compared } = topChanges(data, w);
+  const next = outlook?.length ? outlook : nextSteps(data, w, searchTerms);
+  const list = (title: string, items: string[]): Block[] => (items.length ? [{ type: "heading", text: title }, { type: "list", items }] : []);
+  return { blocks: [...list(w.t("Most important changes", "Wichtigste Änderungen"), lines), ...list(w.t("What's next", "Wie es weitergeht"), next)], compared };
+}
+
 // ---- the report ------------------------------------------------------------------------------------------------------------
 
-export function monthlyReport(data: Month, { lang, email, searchTerms, outlook }: Pick<Subscription, "lang" | "email" | "searchTerms" | "outlook">): Content & { subject: string } {
+export function monthlyReport(data: Month, { lang, searchTerms, outlook }: Pick<Subscription, "lang" | "searchTerms" | "outlook">): Content & { subject: string } {
   const { account, first, last, whole, campaigns } = data;
   const w = words(lang, account.currency);
   const { t, money, count, monthOf, fullDate } = w;
@@ -261,25 +283,22 @@ export function monthlyReport(data: Month, { lang, email, searchTerms, outlook }
   const all = campaigns.map(({ id, name, days }) => ({ id, name, ...total(days, [first, last]), before: total(days, before) }));
   const add = (list: Totals[]): Totals => ({ cost: sum(list, (c) => c.cost), clicks: sum(list, (c) => c.clicks), leads: sum(list, (c) => c.leads) });
   const [now, then] = [add(all), add(all.map((c) => c.before))];
-  const nothing = t(`${monthOf(startBefore)}: none`, `${monthOf(startBefore)}: keine`);
   const active = all.filter((c) => c.cost > 0 || c.leads > 0).sort((a, b) => b.leads - a.leads || b.cost - a.cost);
 
   const blocks: Block[] = [
-    figures(w, now, then, { to: whole ? t(`on ${monthOf(startBefore)}`, "zum Vormonat") : t(`on the same days of ${monthOf(startBefore)}`, `zu den gleichen Tagen im ${monthOf(startBefore)}`), nothing }),
+    figures(w, now, then, { to: whole ? t(`on ${monthOf(startBefore)}`, "zum Vormonat") : t(`on the same days of ${monthOf(startBefore)}`, `zu den gleichen Tagen im ${monthOf(startBefore)}`), name: whole ? monthOf(startBefore) : w.range(...before) }),
     ...campaignTable(w, active, t("No campaign was active this month.", "In diesem Monat war keine Kampagne aktiv.")),
   ];
-  const top = topChanges(data, w);
-  if (top.lines.length) blocks.push({ type: "heading", text: t("Most important changes", "Wichtigste Änderungen") }, { type: "list", items: top.lines });
-  const next = outlook?.length ? outlook : nextSteps(data, w, searchTerms);
-  if (next.length) blocks.push({ type: "heading", text: t("What's next", "Wie es weitergeht") }, { type: "list", items: next });
+  const { blocks: story, compared } = changesAndOutlook(data, w, { searchTerms, outlook });
+  blocks.push(...story);
   blocks.push({ type: "text", muted: true, text: t("Google often adds inquiries days later, so the numbers can still rise a little.", "Google trägt Anfragen oft erst Tage später nach. Die Zahlen können also noch etwas steigen.") +
-    (top.compared ? t(" A comparison of before and after does not prove a cause.", " Ein Vergleich von vorher und nachher beweist keine Ursache.") : "") });
+    (compared ? t(" A comparison of before and after does not prove a cause.", " Ein Vergleich von vorher und nachher beweist keine Ursache.") : "") });
 
   const title = `${monthOf(first)} ${first.slice(0, 4)}`;
   return {
     subject: `Google Ads ${title}: ${account.name}`, lang, kind: t(`Monthly report, ${title}`, `Monatsbericht ${title}`), title: account.name,
     lead: t(`${Number(first.slice(8))} to ${fullDate(last)}, Google Ads account ${formatId(data.cid)}`, `1. bis ${fullDate(last)}, Google-Ads-Konto ${formatId(data.cid)}`),
     preview: t(`${count(now.leads)} inquiries, ${money(now.cost)} cost`, `${count(now.leads)} ${count(now.leads) === "1" ? "Anfrage" : "Anfragen"}, ${money(now.cost)} Kosten`),
-    blocks, footer: footer(t, email, "monthly"),
+    blocks, footer: footer(t),
   };
 }
