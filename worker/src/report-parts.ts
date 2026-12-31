@@ -113,8 +113,6 @@ export function campaignTable({ t, money, count }: Words, campaigns: ({ name: st
   ];
 }
 
-const OFF = { weekly: ["weekly report", "den Wochenbericht"], monthly: ["monthly report", "den Monatsbericht"], alerts: ["warnings", "die Warnungen"] };
-export const footer = (t: Words["t"], email: string, about: keyof typeof OFF = "weekly") => t(
-  `This email goes to ${email} because it was turned on in Ads-Pilot. To change or stop it, tell Claude, for example: "Turn off the ${OFF[about][0]} for this account."`,
-  `Diese E-Mail geht an ${email}, weil sie in Ads-Pilot eingeschaltet wurde. Zum Ändern oder Abschalten genügt ein Satz an Claude, zum Beispiel: „Schalte ${OFF[about][1]} für dieses Konto ab.“`);
+/** Clients read these emails too, so no email about an account says how to use Ads-Pilot or what to ask Claude. */
+export const footer = (t: Words["t"]) => t("Created automatically with Ads-Pilot.", "Automatisch erstellt mit Ads-Pilot.");
 
