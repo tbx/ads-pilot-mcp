@@ -100,6 +100,11 @@ test("a report goes to the signed-in person, an email can be collected once", as
   const monthly = await tool(access, "email_reports", { monthly_report: true, send_monthly_report: new Date(Date.now() - 864e5).toISOString().slice(0, 7) });
   assert.match(monthly.monthly_report, /^on day 3/);
   assert.match(google.mails.pop().subject, /^Google Ads .* 20\d\d: Fjord Coffee$/);
+  assert.deepEqual((await tool(access, "email_reports", { outlook: ["New landing page"] })).outlook, ["New landing page"]);
+  assert.match(await tool(access, "email_reports", { outlook: Array(5).fill("x") }), /up to 4 points/);
+  await tool(access, "email_reports", { send_report_now: true, send_also_to: "Jane@example.com" });
+  assert.deepEqual(google.mails.splice(-2).map(({ to }) => to), ["me@example.com", "jane@example.com"]);
+  assert.match(await tool(access, "email_reports", { send_report_now: true, send_also_to: "stranger@example.net" }), /only go to people who may use this server/);
   assert.match(await tool(access, "email_reports", { send_monthly_report: "2999-01" }), /at least one finished day/);
   assert.equal((await tool(access, "email_reports", { monthly_report: false })).monthly_report, false);
   assert.match(await tool(access, "email_reports", { counts_as_inquiry: ["Nope"] }), /No active conversion action named: Nope/);
@@ -107,7 +112,7 @@ test("a report goes to the signed-in person, an email can be collected once", as
   assert.equal((await (await worker.getWorker("ads-pilot")).scheduled({ cron: "5 * * * *" })).outcome, "ok");
   assert.equal(google.mails.length, 1, "nothing is due before the next day");
   assert.equal((await tool(access, "email_reports", { weekly_report: false, warnings: false })).weekly_report, false);
-  for (const [file, type] of [["logo.png", "image/png"], ["header.jpg", "image/jpeg"], ["archivo.woff2", "font/woff2"]]) assert.equal((await call(`/mail/${file}`)).headers.get("content-type"), type);
+  for (const [file, type] of [["logo.png", "image/png"], ["header.jpg", "image/jpeg"], ["archivo.woff2", "font/woff2"], ["archivo-bold.woff2", "font/woff2"]]) assert.equal((await call(`/mail/${file}`)).headers.get("content-type"), type);
 });
 
 // ---- images -------------------------------------------------------------------------------

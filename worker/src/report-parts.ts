@@ -47,6 +47,7 @@ export function words(lang: Lang, currency: string) {
     price: (value: number) => amount(Number.isInteger(value) || currency === "JPY" ? 0 : 2).format(value),
     count: (value: number) => count.format(value),
     percent: (now: number, before: number) => percent.format((now - before) / before),
+    percentOf: (share: number) => new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }).format(share),
     shortDay: (day: string) => `${date({ weekday: "short" })(day).replace(".", "")} ${date({ day: "2-digit", month: "2-digit" })(day)}`,
     monthOf: date({ month: "long" }),
     longDay: date({ weekday: "long", day: "numeric", month: "long" }),
@@ -106,7 +107,7 @@ export function campaignTable({ t, money, count }: Words, campaigns: ({ name: st
     { type: "heading", text: t("Campaigns", "Kampagnen") },
     { type: "table", head: [t("Campaign", "Kampagne"), t("Cost", "Kosten"), t("Clicks", "Klicks"), t("Inquiries", "Anfragen")],
       rows: campaigns.slice(0, MAX_CAMPAIGNS).map((c): Cell[] => [{ text: c.name }, { text: money(c.cost) }, { text: count(c.clicks) },
-        { text: count(c.leads), small: c.leads > 0 ? t(`${money(c.cost / c.leads)} each`, `je ${money(c.cost / c.leads)}`) : undefined }]), empty },
+        { text: count(c.leads) }]), empty },
     ...(rest > 0 ? [{ type: "text", muted: true, text: t(`${rest} more campaigns are not listed. The totals include them.`,
       `${rest} weitere Kampagnen sind nicht aufgeführt, in den Summen aber enthalten.`) } as Block] : []),
   ];
