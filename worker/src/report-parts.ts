@@ -86,16 +86,20 @@ export async function readAccount(ads: GoogleAds, cid: string, login: string | n
 
 export const per = (cost: number, leads: number): number | null => (leads > 0 ? cost / leads : null);
 
-/** The four numbers at the top. than: what they are compared with, e.g. "zur Vorwoche", and what to say if there was nothing */
-export function figures({ t, money, count, percent }: Words, now: Totals, before: Totals, than: { to: string; nothing: string }): Block {
-  const change = (a: number, b: number, better: "up" | "down" | null): { change: string; than?: string; tone: Tone } => ({
-    ...(b > 0 ? { change: percent(a, b), than: than.to } : { change: than.nothing }),
-    tone: !b || !better || Math.abs(a / b - 1) < 0.05 ? "muted" : (a > b) === (better === "up") ? "good" : "bad",
-  });
+/** With fewer inquiries than this, a percentage only looks precise: one more or less moves it a lot. */
+const MIN_FOR_PERCENT = 10;
+
+/** The four numbers at the top. than: what they are compared with, e.g. "zur Vorwoche", and its name, e.g. "Vorwoche" */
+export function figures({ t, money, count, percent }: Words, now: Totals, before: Totals, than: { to: string; name: string }): Block {
+  const plain = (value: string) => ({ change: `${than.name}: ${value}`, tone: "muted" as Tone });
+  const change = (a: number, b: number, better: "up" | "down" | null): { change: string; than?: string; tone: Tone } => (b > 0 ? {
+    change: percent(a, b), than: than.to, tone: !better || Math.abs(a / b - 1) < 0.05 ? "muted" : (a > b) === (better === "up") ? "good" : "bad",
+  } : plain(t("none", "keine")));
   const [each, eachBefore] = [per(now.cost, now.leads), per(before.cost, before.leads)];
+  const enough = Math.min(now.leads, before.leads) >= MIN_FOR_PERCENT;
   return { type: "figures", items: [
-    { label: t("Inquiries", "Anfragen"), value: count(now.leads), ...change(now.leads, before.leads, "up") },
-    { label: t("Cost per inquiry", "Kosten pro Anfrage"), value: each ? money(each) : "–", ...(each && eachBefore ? change(each, eachBefore, "down") : {}) },
+    { label: t("Inquiries", "Anfragen"), value: count(now.leads), ...(enough || !before.leads ? change(now.leads, before.leads, "up") : plain(count(before.leads))) },
+    { label: t("Cost per inquiry", "Kosten pro Anfrage"), value: each ? money(each) : "–", ...(!eachBefore ? {} : enough && each ? change(each, eachBefore, "down") : plain(money(eachBefore))) },
     { label: t("Cost", "Kosten"), value: money(now.cost), ...change(now.cost, before.cost, null) },
     { label: t("Clicks", "Klicks"), value: count(now.clicks), ...change(now.clicks, before.clicks, "up") },
   ] };
@@ -113,8 +117,6 @@ export function campaignTable({ t, money, count }: Words, campaigns: ({ name: st
   ];
 }
 
-const OFF = { weekly: ["weekly report", "den Wochenbericht"], monthly: ["monthly report", "den Monatsbericht"], alerts: ["warnings", "die Warnungen"] };
-export const footer = (t: Words["t"], email: string, about: keyof typeof OFF = "weekly") => t(
-  `This email goes to ${email} because it was turned on in Ads-Pilot. To change or stop it, tell Claude, for example: "Turn off the ${OFF[about][0]} for this account."`,
-  `Diese E-Mail geht an ${email}, weil sie in Ads-Pilot eingeschaltet wurde. Zum Ändern oder Abschalten genügt ein Satz an Claude, zum Beispiel: „Schalte ${OFF[about][1]} für dieses Konto ab.“`);
+/** Clients read these emails too, so no email about an account says how to use Ads-Pilot or what to ask Claude. */
+export const footer = (t: Words["t"]) => t("Created automatically with Ads-Pilot.", "Automatisch erstellt mit Ads-Pilot.");
 

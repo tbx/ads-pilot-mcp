@@ -94,6 +94,7 @@ async function report({ month = "2026-12", today = "2027-01-03", ads = account()
   const data = await readMonth(ads, await readAccount(ads, CID, null), SUB, month, today, log(entries), kept);
   const content = monthlyReport(data, { ...SUB, lang, ...more });
   const made = compose(ORIGIN, content);
+  assert.doesNotMatch(made.text + made.html, /Claude|@example/, "clients read this: no hints for the user");
   if (process.env.PREVIEW && name) writeFileSync(`${process.env.PREVIEW}/${name}.html`, made.html);
   return { data, subject: content.subject, html: made.html, text: plain(made.text) };
 }
