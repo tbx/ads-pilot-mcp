@@ -198,16 +198,14 @@ const STRATEGIES: Record<string, [string, string]> = {
   TARGET_SPEND: ["Maximize clicks", "Klicks maximieren"], MANUAL_CPC: ["Manual CPC", "Manueller CPC"], TARGET_IMPRESSION_SHARE: ["Target impression share", "Angestrebter Anteil an Impressionen"],
   TARGET_CPA: ["Target CPA", "Ziel-CPA"], TARGET_ROAS: ["Target ROAS", "Ziel-ROAS"],
 };
-const MAX_NAMES = 4;
-
-/** One line per kind of change */
-export function describeChanges(changes: Change[], { lang, t, price, count, quote }: Words): string[] {
+/** One line per kind of change, without the names of keywords and the like */
+export function describeChanges(changes: Change[], { lang, t, price, count }: Words): string[] {
   const pick = <T>([en, de]: readonly [T, T]): T => (lang === "de" ? de : en);
   const strategy = (state: State) => pick(STRATEGIES[state.strategy] ?? [state.strategy, state.strategy]) +
     (state.target_cpa ? t(`, target ${price(state.target_cpa)}`, `, Ziel ${price(state.target_cpa)}`) : "") +
     (state.target_roas_percent ? t(`, target ${count(state.target_roas_percent)}%`, `, Ziel ${count(state.target_roas_percent)} %`) : "");
   const value = ({ from, to }: Change, label: string, show: (value: any) => string) =>
-    !to ? t(`${label} removed`, `${label} entfernt`) : from ? t(`${label}: ${show(to)} instead of ${show(from)}`, `${label}: ${show(to)} statt ${show(from)}`) : t(`${label}: ${show(to)} (new)`, `${label}: ${show(to)} (neu)`);
+    !to ? t(`${label} removed`, `${label} entfernt`) : from ? t(`${label} ${show(to)} instead of ${show(from)}`, `${label} ${show(to)} statt ${show(from)}`) : t(`${label} ${show(to)} (new)`, `${label} ${show(to)} (neu)`);
   const label = (change: Change): string => {
     const { what, from, to } = change;
     if (isThing(what)) return pick<readonly string[]>(COME_AND_GO[what])[to === null ? 1 : !from ? 0 : to === "PAUSED" ? 3 : 2] + (what === "campaign" && !from && to === "PAUSED" ? t(", still paused", ", noch pausiert") : "");
@@ -221,11 +219,7 @@ export function describeChanges(changes: Change[], { lang, t, price, count, quot
   };
   const lines = Map.groupBy(changes, (change) => label(change) + (change.auto ? t(" (automatically by Google)", " (automatisch durch Google)") : ""));
   return [...lines].map(([line, group]) => {
-    if (!isThing(group[0].what) || group[0].what === "campaign") return line;
-    const names = [...new Set(group.flatMap(({ name }) => name ?? []))];
-    if (!names.length) return `${line}: ${group.length}`;
-    const more = group.length - Math.min(names.length, MAX_NAMES);
-    return `${line}${group.length > 1 ? ` (${group.length})` : ""}: ${[...names.slice(0, MAX_NAMES).map(quote), ...(more ? [t(`${more} more`, `${more} weitere`)] : [])].join(", ")}`;
+    return !isThing(group[0].what) || group[0].what === "campaign" ? line : `${line} (${group.length})`;
   });
 }
 

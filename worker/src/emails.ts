@@ -24,6 +24,8 @@ export interface Subscription {
   searchTerms: boolean;
   /** Every month. Missing in settings from before the monthly report */
   monthly?: boolean;
+  /** Own words for the outlook of the next monthly report, instead of what the numbers suggest */
+  outlook?: string[];
   /** Monday of the last week reported, the last day checked, and the last month reported (YYYY-MM) */
   lastWeek?: string; lastDay?: string; lastMonth?: string;
   /** Kind of warning -> day it was last sent */
@@ -281,7 +283,7 @@ function signedOutEmail({ lang, email, cid }: Subscription): Content & { subject
 
 // ---- who gets what, and when --------------------------------------------------------------------------------------------
 
-export interface Wishes { weekly: boolean | null; monthly: boolean | null; sendMonth: string | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; searchTerms: boolean | null; sendNow: boolean }
+export interface Wishes { weekly: boolean | null; monthly: boolean | null; sendMonth: string | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; searchTerms: boolean | null; sendNow: boolean; outlook: string[] | null }
 
 export class Emails {
   #store: Store;
@@ -318,6 +320,10 @@ export class Emails {
       if (unknown.length) throw new Refused(`No active conversion action named: ${unknown.join(", ")}. Possible: ${names.join(", ")}.`);
       sub.leads = unique(wishes.leads);
     }
+    if (wishes.outlook) {
+      sub.outlook = wishes.outlook.map((point) => point.trim()).filter(Boolean);
+      if (sub.outlook.length > 4 || sub.outlook.some((point) => point.length > 250)) throw new Refused("outlook takes up to 4 points of 250 characters each.");
+    }
     const { day } = localTime(Date.now(), account.timeZone);
     const lastWeek = addDays(mondayOf(day), -7);
     // Starts with the next Monday and the next day, not with an email about the past right away.
@@ -346,6 +352,7 @@ export class Emails {
       monthly_report: sub.monthly ? `on day ${MONTH_DAY} of every month after ${REPORT_HOUR}:00 (${account.timeZone})` : false,
       warnings: sub.alerts ? `daily check after ${ALERT_HOUR}:00 (${account.timeZone}), an email only if something is unusual` : false,
       language: sub.lang, counts_as_inquiry: sub.leads.length ? sub.leads : "primary conversion actions, as in the column Conversions", show_search_terms: sub.searchTerms,
+      outlook: sub.outlook?.length ? sub.outlook : "suggested from the numbers",
       ...(sent.length ? { sent: sent.join(" ") } : {}),
     };
   }
@@ -401,7 +408,7 @@ export class Emails {
       else failed = true;
     }
     if (monthDue) {
-      if (await this.#deliver(sub, await this.#month(ads, account, sub, month, day))) await this.#save(Object.assign(sub, { lastMonth: month }));
+      if (await this.#deliver(sub, await this.#month(ads, account, sub, month, day))) await this.#save(Object.assign(sub, { lastMonth: month, outlook: undefined }));
       else failed = true;
     }
     if (checkDue) {
