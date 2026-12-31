@@ -135,7 +135,8 @@ test("warnings: high cost, stopped ads, fewer inquiries, and none on a normal da
 test("the clock: once per week and day, in the account's time zone, and again if sending failed", async () => {
   assert.deepEqual(localTime(Date.parse("2026-12-27T23:30:00Z"), "Europe/Berlin"), { day: "2026-12-28", hour: 0 });
   const saved = new Map<string, Subscription>([["x", { ...SUB, lastWeek: "2026-12-14", lastDay: "2026-12-26" }]]);
-  const store: any = { ...NO_LOG, all: async () => structuredClone([...saved.values()]), put: async (_: string, _key: string, sub: Subscription) => void saved.set("x", structuredClone(sub)) };
+  const store: any = { ...NO_LOG, get: async () => address, all: async () => structuredClone([...saved.values()]), put: async (_: string, _key: string, sub: Subscription) => void saved.set("x", structuredClone(sub)) };
+  let address: string | null = null;
   let token: string | null = "google", works = true;
   const sent: Mail[] = [];
   const signIn: any = { isListed: () => true, offlineToken: async () => token };
@@ -152,6 +153,9 @@ test("the clock: once per week and day, in the account's time zone, and again if
   assert.deepEqual(await at("2026-12-28T09:05"), []);
   assert.deepEqual(await at("2026-12-29T08:05"), [], "the same warning not every day");
   assert.deepEqual(await at("2026-12-31T08:05"), ["Ungewöhnlich"]);
+
+  address = "office@example.com";
+  assert.deepEqual([await at("2027-01-03T08:05"), sent[0].to], [["Ungewöhnlich"], address], "the address somebody chose");
 
   works = false;
   for (const hour of ["07", "08", "09"]) await at(`2027-01-04T${hour}:05`);

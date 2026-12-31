@@ -239,7 +239,7 @@ function signedOutEmail({ lang, cid }: Subscription): Content & { subject: strin
 
 // ---- who gets what, and when --------------------------------------------------------------------------------------------
 
-export interface Wishes { weekly: boolean | null; monthly: boolean | null; sendMonth: string | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; calls: boolean | null; others: string[] | null; searchTerms: boolean | null; sendNow: boolean; outlook: string[] | null; alsoTo: string | null }
+export interface Wishes { weekly: boolean | null; monthly: boolean | null; sendMonth: string | null; alerts: boolean | null; lang: Lang | null; leads: string[] | null; calls: boolean | null; others: string[] | null; searchTerms: boolean | null; sendNow: boolean; outlook: string[] | null; sendTo: string | null; alsoTo: string | null }
 
 export class Emails {
   #store: Store;
@@ -261,8 +261,16 @@ export class Emails {
   }
 
   #save = (sub: Subscription) => this.#store.put("email", `${sub.user}:${sub.cid}`, sub, null);
-  #deliver = ({ email }: Subscription, content: Content & { subject: string }) =>
-    this.#send({ to: email, subject: content.subject, ...compose(this.#origin, content) });
+  /** Never just any address: a text Claude reads could ask for that. */
+  #mayGet = (address: string) => this.#signIn.isListed(address) || address === this.#operator?.toLowerCase();
+  /** Where the emails of a person go: the address they chose for all their accounts, or the one they signed in with */
+  async #addressOf({ user, email }: { user: string; email: string }): Promise<string> {
+    const chosen = await this.#store.get<string>("address", user);
+    return chosen && this.#mayGet(chosen) ? chosen : email;
+  }
+  async #deliver(sub: Subscription, content: Content & { subject: string }, to?: string): Promise<boolean> {
+    return this.#send({ to: to ?? (await this.#addressOf(sub)), subject: content.subject, ...compose(this.#origin, content) });
+  }
 
   /** The settings of one person for one account. Changes only what is given. */
   async configure(ads: GoogleAds, person: { user: string; email: string }, cid: string, login: string | null, wishes: Wishes): Promise<Record<string, unknown>> {
@@ -299,8 +307,8 @@ export class Emails {
     }
     const also = wishes.alsoTo?.trim().toLowerCase();
     if (also && !wishes.sendMonth && !wishes.sendNow) throw new Refused("send_also_to only works together with send_report_now or send_monthly_report.");
-    // Never just any address: a text Claude reads could ask for that.
-    if (also && !this.#signIn.isListed(also) && also !== this.#operator?.toLowerCase()) {
+    const sendTo = wishes.sendTo?.trim().toLowerCase();
+    if ([also, sendTo].some((address) => address && !this.#mayGet(address))) {
       throw new Refused("Reports only go to people who may use this server. For anyone else, forward the email.");
     }
     // What counts stays saved, even if nothing is sent by itself.
@@ -310,19 +318,23 @@ export class Emails {
     if (!sub.monthly) this.#store.delete("history", `${sub.user}:${cid}`);
 
     const sent: string[] = [];
-    const readers = unique([sub.email, ...(also ? [also] : [])]).map((email) => ({ ...sub, email }));
+    if (sendTo && sendTo !== sub.email.toLowerCase()) await this.#store.put("address", sub.user, sendTo, null);
+    else if (sendTo !== undefined) this.#store.delete("address", sub.user);
+    const address = await this.#addressOf(sub);
+    const readers = unique([address, ...(also ? [also] : [])]);
     const failed = "The email could not be sent. The settings are saved. Try again later.";
     if (wishes.sendMonth) {
+      const content = await this.#month(ads, account, sub, wishes.sendMonth, day);
       for (const reader of readers) {
-        if (!(await this.#deliver(reader, await this.#month(ads, account, reader, wishes.sendMonth, day)))) throw new AdsError(failed);
-        sent.push(`The report for ${wishes.sendMonth} is on its way to ${reader.email}.`);
+        if (!(await this.#deliver(sub, content, reader))) throw new AdsError(failed);
+        sent.push(`The report for ${wishes.sendMonth} is on its way to ${reader}.`);
       }
     }
     if (wishes.sendNow) {
       const content = await this.#week(ads, account, sub, lastWeek, day);
       for (const reader of readers) {
-        if (!(await this.#deliver(reader, content))) throw new AdsError(failed);
-        sent.push(`The report for the week from ${lastWeek} is on its way to ${reader.email}.`);
+        if (!(await this.#deliver(sub, content, reader))) throw new AdsError(failed);
+        sent.push(`The report for the week from ${lastWeek} is on its way to ${reader}.`);
       }
     }
     // The outlook is for one report. Without automatic ones, that was this.
@@ -331,7 +343,7 @@ export class Emails {
       await save();
     }
     return {
-      account_name: account.name, goes_to: sub.email, weekly_report: sub.weekly ? `Mondays after ${REPORT_HOUR}:00 (${account.timeZone})` : false,
+      account_name: account.name, goes_to: address, weekly_report: sub.weekly ? `Mondays after ${REPORT_HOUR}:00 (${account.timeZone})` : false,
       monthly_report: sub.monthly ? `on day ${MONTH_DAY} of every month after ${REPORT_HOUR}:00 (${account.timeZone})` : false,
       warnings: sub.alerts ? `daily check after ${ALERT_HOUR}:00 (${account.timeZone}), an email only if something is unusual` : false,
       language: sub.lang, counts_as_inquiry: sub.leads.length ? sub.leads : "primary conversion actions, as in the column Conversions", count_calls: sub.calls !== false,

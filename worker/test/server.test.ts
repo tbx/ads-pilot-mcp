@@ -112,6 +112,11 @@ test("a report goes to the signed-in person, an email can be collected once", as
   assert.equal((await (await worker.getWorker("ads-pilot")).scheduled({ cron: "5 * * * *" })).outcome, "ok");
   assert.equal(google.mails.length, 1, "nothing is due before the next day");
   assert.equal((await tool(access, "email_reports", { weekly_report: false, warnings: false })).weekly_report, false);
+  const moved = await tool(access, "email_reports", { send_to: "Jane@example.com", send_report_now: true });
+  assert.deepEqual([moved.goes_to, google.mails.pop().to], ["jane@example.com", "jane@example.com"]);
+  assert.match(await tool(access, "email_reports", { send_to: "stranger@example.net" }), /only go to people who may use this server/);
+  assert.equal((await tool(access, "email_reports")).goes_to, "jane@example.com", "is remembered");
+  assert.equal((await tool(access, "email_reports", { send_to: "" })).goes_to, "me@example.com");
   await tool(access, "email_reports", { count_calls: false, outlook: [] });
   assert.equal((await tool(access, "email_reports")).count_calls, false, "what counts is remembered without automatic emails");
   assert.equal((await tool(access, "email_reports", { count_calls: true })).count_calls, true);
